@@ -57,6 +57,14 @@ export function QuickAdd({ open, onClose }: { open: boolean; onClose: () => void
   const [scope, setScope] = useState<Scope>(() => { try { return localStorage.getItem("ls_last_scope") === "business" ? "business" : "personal"; } catch { return "personal"; } });
 
   const total = Number(amount || 0);
+
+  // Closing the sheet steps back over the history entry it pushed when it opened. That step lands
+  // after this click, so going somewhere straight away gets undone; wait for it, then go.
+  const closeThenGo = (hash: string) => {
+    const go = () => { window.location.hash = hash; };
+    if (window.history.state?.quickAdd) { window.addEventListener("popstate", go, { once: true }); onClose(); }
+    else { onClose(); go(); }
+  };
   const amountValidation = useMemo(() => validateTransactionAmount(total, splitOn ? undefined : singleMode), [total, splitOn, singleMode]);
   const splitTotal = useMemo(() => splits.reduce((s, p) => s + (Number(p.amount) || 0), 0), [splits]);
   const splitOk = !splitOn || (total > 0 && Math.abs(splitTotal - total) < 0.01);
@@ -609,7 +617,19 @@ export function QuickAdd({ open, onClose }: { open: boolean; onClose: () => void
           {saving && <Loader2 className="size-4 animate-spin" />}
           {type === "income" ? "Save income" : type === "transfer" ? "Save transfer" : "Save expense"}
         </button>
-        <button type="button" onClick={() => { onClose(); window.location.hash = "#/paste"; }} className="w-full text-center text-xs font-semibold text-primary py-3">
+        {type === "expense" && (
+          <button
+            type="button"
+            onClick={() => {
+              const q = total > 0 ? `?amount=${encodeURIComponent(String(total))}&title=${encodeURIComponent(merchant.trim())}` : "";
+              closeThenGo(`#/split${q}`);
+            }}
+            className="w-full text-center text-xs font-semibold text-primary pt-3"
+          >
+            Split this with friends instead
+          </button>
+        )}
+        <button type="button" onClick={() => closeThenGo("#/paste")} className="w-full text-center text-xs font-semibold text-primary py-3">
           Have bank alerts? Paste them instead
         </button>
         </>}

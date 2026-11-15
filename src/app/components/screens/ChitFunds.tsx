@@ -1,179 +1,310 @@
 import { useEffect, useState } from "react";
-import { Plus, Trash2, Trophy, Users, CalendarClock, Info } from "lucide-react";
+import { ChevronDown, ChevronRight, Plus } from "lucide-react";
 import { Header, Screen } from "../Shell";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../ui/dialog";
 import { inr } from "../types";
 import { api } from "../../lib/api";
 import { useStore } from "../../store";
-import { sanitizeAmountInput } from "../../lib/currencyUtils";
 import { localISO } from "../../lib/intelligence";
+import { notify } from "../../lib/notify";
 import { Chit, chitDueDate, nextChitDue, summarizeChit, validateEntry } from "../../lib/chit";
 
 const CATEGORY = "Chit Fund";
-const field = "w-full h-11 rounded-xl border border-border bg-background px-3 text-sm";
+const field = "w-full rounded-xl border border-border bg-card px-3.5 py-3 text-sm text-foreground outline-none placeholder:text-muted-foreground";
 const newId = () => (globalThis.crypto?.randomUUID?.() ?? `chit-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+const shortDate = (ymd: string) => new Date(`${String(ymd).slice(0, 10)}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+const STATUS: Record<string, string> = { saving: "Paying in", won: "Pot received", done: "Finished" };
 
+function Labelled({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <label className="block space-y-1.5">
+      <span className="text-xs font-medium text-muted-foreground">{label}</span>
+      {children}
+      {hint && <span className="block text-xs leading-relaxed text-muted-foreground">{hint}</span>}
+    </label>
+  );
+}
+
+/** Chit funds (committees / kitties): what you pay in each month, when you take the pot, and what is left to pay. */
 export function ChitFunds({ onBack }: { onBack: () => void }) {
-  const { addTransaction } = useStore();
+  const { addTransaction, reloadChits } = useStore();
   const [chits, setChits] = useState<Chit[]>([]);
   const [loading, setLoading] = useState(true);
   const [adding, setAdding] = useState(false);
-  const [active, setActive] = useState<Chit | null>(null);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [howOpen, setHowOpen] = useState(false);
 
   const load = async () => {
     try { setChits(((await api.list<Chit>("chits")) || []).map((c) => ({ ...c, entries: c.entries || [] }))); }
     finally { setLoading(false); }
   };
-  useEffect(() => { load(); }, []);
+  useEffect(() => { void load(); }, []);
 
-  const save = async (c: Chit) => { await api.create<Chit>("chits", c); await load(); setActive((cur) => (cur && cur.id === c.id ? c : cur)); };
-  const remove = async (c: Chit) => {
-    if (!confirm(`Delete "${c.name}"? Expenses you already logged stay in your ledger.`)) return;
-    await api.remove("chits", c.id); setActive(null); await load();
-  };
+  // Net worth reads chits from the shared store, so refresh it after every change.
+  const save = async (c: Chit) => { await api.create<Chit>("chits", c); await load(); await reloadChits(); };
+  const remove = async (c: Chit) => { await api.remove("chits", c.id); setActiveId(null); await load(); await reloadChits(); };
 
-  const totalSaved = chits.filter((c) => !c.closed).reduce((s, c) => s + summarizeChit(c).netPaid, 0);
+  const active = chits.find((c) => c.id === activeId) ?? null;
+  const running = chits.filter((c) => !c.closed);
+  const totalPaid = running.reduce((s, c) => s + summarizeChit(c).paidTotal, 0);
+
+  if (active) {
+    return (
+      <ChitDetail
+        chit={active}
+        onBack={() => setActiveId(null)}
+        onDelete={() => remove(active)}
+        onPay={async (entry) => {
+          const err = validateEntry(active, entry);
+          if (err) return err;
+          await save({ ...active, entries: [...active.entries, entry].sort((a, b) => a.month - b.month) });
+          await addTransaction({ title: `Chit instalment — ${active.name} (${entry.month}/${active.tenure})`, category: CATEGORY, amount: -entry.paid, type: "expense", date: entry.date, notes: entry.dividend ? `Discount ${inr(entry.dividend)} this month` : undefined, source: "manual" } as any, { silent: true });
+          notify.success("Payment recorded", `Month ${entry.month} of ${active.tenure}`);
+          return null;
+        }}
+        onWin={async (amount, date, month) => {
+          await save({ ...active, won: { month, amount, date } });
+          // The pot is your own pooled money coming back plus an advance against future instalments — not income.
+          await addTransaction({ title: `Chit pot received — ${active.name}`, category: CATEGORY, amount, type: "income", date, isTransfer: true, transferRole: "in" } as any, { silent: true });
+          notify.success("Pot recorded", inr(amount));
+        }}
+      />
+    );
+  }
 
   return (
     <>
-      <Header title="Chit Funds" subtitle="Committee & kitty tracker" showBack onBack={onBack} />
+      <Header title="Chit funds" showBack onBack={onBack} right={<div className="size-8" />} />
       <Screen>
-        <div className="px-5 pt-4 pb-24 space-y-4">
-          <div className="rounded-2xl bg-card border border-amber-200 p-5">
-            <div className="text-[10px] uppercase tracking-wider font-bold text-amber-700">Paid into chits so far</div>
-            <div className="font-display text-3xl font-black mt-1 text-slate-900">{inr(totalSaved)}</div>
-            <div className="text-xs text-slate-600 mt-1">{chits.filter((c) => !c.closed).length} running · your own record, not the organiser’s statement</div>
-          </div>
-
-          <button onClick={() => setAdding(true)} className="w-full rounded-2xl border-2 border-dashed border-border py-3.5 flex items-center justify-center gap-2 text-muted-foreground active:scale-[0.99]">
-            <Plus className="size-4" /><span className="text-sm font-bold">Add a chit fund</span>
-          </button>
-
-          {!loading && chits.length === 0 && (
-            <div className="text-center text-sm text-muted-foreground py-8 leading-relaxed">Track your committee instalments, dividends and the month you win the pot — in one place, with the next due date on every chit.</div>
+        <div className="px-5 pt-2 space-y-4">
+          {running.length > 0 && (
+            <div>
+              <div className="text-[13px] text-muted-foreground">Paid in so far</div>
+              <div className="mt-0.5 font-bold leading-none text-foreground" style={{ fontSize: 36, letterSpacing: "-0.03em", fontVariantNumeric: "tabular-nums" }}>{inr(totalPaid)}</div>
+              <div className="mt-2 text-xs text-muted-foreground">across {running.length} running {running.length === 1 ? "chit" : "chits"} · your own record, not the organiser's statement</div>
+            </div>
           )}
 
-          <div className="space-y-3">
-            {chits.map((c) => {
-              const s = summarizeChit(c);
-              const due = nextChitDue(c);
-              const pct = (s.monthsPaid / c.tenure) * 100;
-              return (
-                <button key={c.id} onClick={() => setActive(c)} className="w-full text-left bg-card rounded-2xl border border-border/60 p-4 space-y-2.5 active:scale-[0.99]">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0"><div className="font-bold text-slate-900 truncate">{c.name}</div><div className="text-[11px] text-muted-foreground">{c.organiser ? `${c.organiser} · ` : ""}{inr(c.instalment)} × {c.tenure} months</div></div>
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${s.status === "won" ? "bg-emerald-100 text-emerald-800" : s.status === "done" ? "bg-slate-100 text-slate-700" : "bg-amber-100 text-amber-800"}`}>{s.status === "won" ? "Pot won" : s.status === "done" ? "Completed" : "Saving"}</span>
-                  </div>
-                  <div className="h-2 rounded-full bg-muted overflow-hidden"><div className="h-full bg-amber-500" style={{ width: `${pct}%` }} /></div>
-                  <div className="flex justify-between text-[11px] text-muted-foreground"><span>{s.monthsPaid}/{c.tenure} months paid · {inr(s.netPaid)}</span>{due && <span className="flex items-center gap-1"><CalendarClock className="size-3" /> Month {due.month} due {due.dueDate.slice(8)}/{due.dueDate.slice(5, 7)}</span>}</div>
-                </button>
-              );
-            })}
+          <div className="overflow-hidden rounded-2xl border border-border bg-card">
+            <button onClick={() => setHowOpen((v) => !v)} aria-expanded={howOpen} className="flex min-h-12 w-full items-center justify-between px-4 text-[13px] font-semibold text-foreground active:bg-muted transition-colors">
+              How a chit fund works
+              <ChevronDown className={`size-4 text-muted-foreground transition-transform duration-150 ${howOpen ? "rotate-180" : ""}`} aria-hidden />
+            </button>
+            {howOpen && (
+              <ol className="list-decimal space-y-1.5 border-t border-border py-4 pl-9 pr-4 text-[13px] leading-relaxed text-muted-foreground">
+                <li>A group agrees to pay a fixed amount every month for a fixed number of months (usually one month per member).</li>
+                <li>Each month one member takes that month's pot. Whoever takes it early usually accepts a little less, and that saving is shared with the others as a discount on their instalment.</li>
+                <li>Until you take the pot, what you pay in is your savings. After you take it, the remaining instalments are money you still owe.</li>
+                <li>Record each month's payment here. Net worth and your reminders pick it up from this record.</li>
+              </ol>
+            )}
           </div>
+
+          {!loading && chits.length === 0 && !adding && (
+            <div className="rounded-2xl border border-dashed border-border bg-card px-6 py-10 text-center">
+              <h2 className="text-base font-semibold text-foreground" style={{ lineHeight: 1.3 }}>Track your chit fund</h2>
+              <p className="mx-auto mt-1 max-w-xs text-[13px] leading-relaxed text-muted-foreground">See what you've paid in, what's due next, and what's left after you take the pot.</p>
+              <button onClick={() => setAdding(true)} className="mt-4 rounded-full bg-primary px-5 py-2.5 text-[13px] font-semibold text-primary-foreground active:scale-95 transition-transform">Add a chit fund</button>
+            </div>
+          )}
+
+          {chits.length > 0 && (
+            <div className="overflow-hidden rounded-2xl border border-border bg-card divide-y divide-border">
+              {chits.map((c) => {
+                const s = summarizeChit(c);
+                const due = nextChitDue(c);
+                return (
+                  <button key={c.id} onClick={() => setActiveId(c.id)} className="block w-full px-4 py-3 text-left active:bg-muted transition-colors">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="truncate text-[15px] font-semibold text-foreground">{c.name}</div>
+                        <div className="truncate text-xs text-muted-foreground">{inr(c.instalment)} a month · {c.tenure} months{c.organiser ? ` · ${c.organiser}` : ""}</div>
+                      </div>
+                      <span className="flex shrink-0 items-center gap-1 text-xs font-semibold text-muted-foreground">{c.closed ? "Closed" : STATUS[s.status]} <ChevronRight className="size-4" aria-hidden /></span>
+                    </div>
+                    <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted" aria-hidden><div className="h-full rounded-full bg-foreground" style={{ width: `${(s.monthsPaid / c.tenure) * 100}%` }} /></div>
+                    <div className="mt-1.5 flex justify-between gap-3 text-xs text-muted-foreground">
+                      <span>{s.monthsPaid} of {c.tenure} paid · {inr(s.paidTotal)}</span>
+                      {due && <span>Month {due.month} due {shortDate(due.dueDate)}</span>}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {adding ? (
+            <AddChitForm onCancel={() => setAdding(false)} onSave={async (c) => { await save(c); setAdding(false); setActiveId(c.id); }} />
+          ) : chits.length > 0 ? (
+            <button onClick={() => setAdding(true)} className="flex w-full items-center justify-center gap-2 rounded-2xl border border-dashed border-border py-4 text-sm font-semibold text-foreground active:scale-[0.99] transition-transform">
+              <Plus className="size-4" aria-hidden /> Add a chit fund
+            </button>
+          ) : null}
         </div>
       </Screen>
-
-      <AddChitSheet open={adding} onClose={() => setAdding(false)} onSave={async (c) => { await save(c); setAdding(false); }} />
-      <ChitSheet
-        chit={active}
-        onClose={() => setActive(null)}
-        onDelete={remove}
-        onLog={async (c, entry) => {
-          const err = validateEntry(c, entry);
-          if (err) return err;
-          await save({ ...c, entries: [...c.entries, entry].sort((a, b) => a.month - b.month) });
-          await addTransaction({ title: `Chit instalment — ${c.name} (${entry.month}/${c.tenure})`, category: CATEGORY, amount: entry.paid, type: "expense", date: entry.date, notes: entry.dividend ? `Dividend ${inr(entry.dividend)} adjusted` : undefined } as any);
-          return null;
-        }}
-        onWin={async (c, amount, date, month) => {
-          await save({ ...c, won: { month, amount, date } });
-          // The pot is your own pooled money coming back plus a loan against future instalments — not income.
-          await addTransaction({ title: `Chit pot received — ${c.name}`, category: CATEGORY, amount, type: "income", date, isTransfer: true, transferRole: "in" } as any, { silent: true });
-        }}
-      />
     </>
   );
 }
 
-function AddChitSheet({ open, onClose, onSave }: { open: boolean; onClose: () => void; onSave: (c: Chit) => Promise<void> }) {
+function AddChitForm({ onCancel, onSave }: { onCancel: () => void; onSave: (c: Chit) => Promise<void> }) {
   const [name, setName] = useState(""); const [organiser, setOrganiser] = useState("");
   const [instalment, setInstalment] = useState(""); const [tenure, setTenure] = useState("");
   const [dueDay, setDueDay] = useState("5"); const [start, setStart] = useState(localISO().slice(0, 8) + "01");
-  const [busy, setBusy] = useState(false);
-  useEffect(() => { if (open) { setName(""); setOrganiser(""); setInstalment(""); setTenure(""); setDueDay("5"); setStart(localISO().slice(0, 8) + "01"); } }, [open]);
-  const ok = name.trim() && Number(instalment) > 0 && Number(tenure) >= 2 && Number(tenure) <= 120 && Number(dueDay) >= 1 && Number(dueDay) <= 28;
+  const [error, setError] = useState(""); const [busy, setBusy] = useState(false);
+
+  const submit = async () => {
+    if (busy) return;
+    const months = Number(tenure), day = Number(dueDay), amount = Number(instalment);
+    if (!name.trim()) return setError("Give the chit fund a name");
+    if (!(amount > 0)) return setError("Enter the monthly instalment");
+    if (!Number.isInteger(months) || months < 2 || months > 120) return setError("Number of months must be between 2 and 120");
+    if (!Number.isInteger(day) || day < 1 || day > 28) return setError("Due day must be between 1 and 28");
+    if (!start) return setError("Choose the first month");
+    setBusy(true);
+    try { await onSave({ id: newId(), name: name.trim(), organiser: organiser.trim() || undefined, instalment: amount, tenure: months, dueDay: day, startDate: start, entries: [] }); }
+    catch { setError("Could not save this. Try again."); setBusy(false); }
+  };
+
   return (
-    <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
-      <DialogContent className="max-w-[420px]">
-        <DialogHeader><DialogTitle>New chit fund</DialogTitle></DialogHeader>
-        <div className="space-y-2.5">
-          <input className={field} placeholder="Name (e.g. Sharma Chit 2026)" value={name} onChange={(e) => setName(e.target.value)} />
-          <input className={field} placeholder="Organiser / foreman (optional)" value={organiser} onChange={(e) => setOrganiser(e.target.value)} />
-          <div className="grid grid-cols-2 gap-2">
-            <input className={field} inputMode="numeric" placeholder="Monthly ₹" value={instalment} onChange={(e) => setInstalment(sanitizeAmountInput(e.target.value))} />
-            <input className={field} inputMode="numeric" placeholder="Months (members)" value={tenure} onChange={(e) => setTenure(e.target.value.replace(/\D/g, ""))} />
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            <div><div className="text-[10px] font-bold uppercase text-muted-foreground mb-1">Due day (1–28)</div><input className={field} inputMode="numeric" value={dueDay} onChange={(e) => setDueDay(e.target.value.replace(/\D/g, ""))} /></div>
-            <div><div className="text-[10px] font-bold uppercase text-muted-foreground mb-1">First month</div><input className={field} type="date" value={start} onChange={(e) => setStart(e.target.value)} /></div>
-          </div>
-          <button disabled={!ok || busy} onClick={async () => { setBusy(true); try { await onSave({ id: newId(), name: name.trim(), organiser: organiser.trim() || undefined, instalment: Number(instalment), tenure: Number(tenure), dueDay: Number(dueDay), startDate: start, entries: [] }); } finally { setBusy(false); } }} className="w-full h-12 rounded-xl bg-[#1E3A8A] text-white font-bold disabled:opacity-40">{busy ? "Saving…" : "Save chit"}</button>
-        </div>
-      </DialogContent>
-    </Dialog>
+    <div className="rounded-2xl border border-border bg-card p-4 space-y-4">
+      <Labelled label="Name"><input className={field} placeholder="Sharma chit 2026" value={name} onChange={(e) => { setName(e.target.value); setError(""); }} /></Labelled>
+      <Labelled label="Organiser (optional)"><input className={field} placeholder="Who runs it" value={organiser} onChange={(e) => setOrganiser(e.target.value)} /></Labelled>
+      <div className="grid grid-cols-2 gap-3">
+        <Labelled label="Monthly instalment (₹)"><input className={field} type="number" inputMode="decimal" min="0" placeholder="5000" value={instalment} onChange={(e) => { setInstalment(e.target.value); setError(""); }} /></Labelled>
+        <Labelled label="Number of months"><input className={field} type="number" inputMode="numeric" min="2" placeholder="20" value={tenure} onChange={(e) => { setTenure(e.target.value); setError(""); }} /></Labelled>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <Labelled label="Due day each month"><input className={field} type="number" inputMode="numeric" min="1" max="28" value={dueDay} onChange={(e) => { setDueDay(e.target.value); setError(""); }} /></Labelled>
+        <Labelled label="First month"><input className={field} type="date" value={start} onChange={(e) => { setStart(e.target.value); setError(""); }} /></Labelled>
+      </div>
+      <p className="text-xs text-muted-foreground">The number of months is usually the number of members.</p>
+      {error && <p role="alert" className="text-[13px] font-semibold text-destructive">{error}</p>}
+      <div className="flex gap-2">
+        <button onClick={onCancel} className="flex-1 rounded-full bg-muted py-3 text-sm font-semibold text-foreground">Cancel</button>
+        <button onClick={() => void submit()} disabled={busy} className="flex-[2] rounded-full bg-primary py-3 text-sm font-semibold text-primary-foreground disabled:opacity-60">Save chit fund</button>
+      </div>
+    </div>
   );
 }
 
-function ChitSheet({ chit, onClose, onDelete, onLog, onWin }: {
-  chit: Chit | null; onClose: () => void; onDelete: (c: Chit) => void;
-  onLog: (c: Chit, e: { month: number; paid: number; dividend?: number; date: string }) => Promise<string | null>;
-  onWin: (c: Chit, amount: number, date: string, month: number) => Promise<void>;
+function ChitDetail({ chit, onBack, onDelete, onPay, onWin }: {
+  chit: Chit; onBack: () => void; onDelete: () => Promise<void>;
+  onPay: (e: { month: number; paid: number; dividend?: number; date: string }) => Promise<string | null>;
+  onWin: (amount: number, date: string, month: number) => Promise<void>;
 }) {
-  const [paid, setPaid] = useState(""); const [dividend, setDividend] = useState(""); const [date, setDate] = useState(localISO());
-  const [prize, setPrize] = useState(""); const [err, setErr] = useState<string | null>(null); const [busy, setBusy] = useState(false);
-  useEffect(() => { setPaid(chit ? String(chit.instalment) : ""); setDividend(""); setPrize(""); setErr(null); setDate(localISO()); }, [chit?.id, chit?.entries.length]);
-  if (!chit) return <Dialog open={false}><DialogContent /></Dialog>;
   const s = summarizeChit(chit);
   const month = s.nextMonth;
+  const [paid, setPaid] = useState(String(chit.instalment)); const [discount, setDiscount] = useState("");
+  const [date, setDate] = useState(localISO()); const [payError, setPayError] = useState("");
+  const [prize, setPrize] = useState(""); const [prizeDate, setPrizeDate] = useState(localISO()); const [prizeError, setPrizeError] = useState("");
+  const [potOpen, setPotOpen] = useState(false); const [confirmDelete, setConfirmDelete] = useState(false); const [busy, setBusy] = useState(false);
+  useEffect(() => { setPaid(String(chit.instalment)); setDiscount(""); setPayError(""); setDate(localISO()); }, [chit.id, chit.entries.length, chit.instalment]);
+
+  const pay = async () => {
+    if (busy || month === null) return;
+    setBusy(true);
+    try { setPayError((await onPay({ month, paid: Number(paid), dividend: Number(discount) || undefined, date })) ?? ""); }
+    finally { setBusy(false); }
+  };
+  const win = async () => {
+    if (busy) return;
+    if (!(Number(prize) > 0)) return setPrizeError("Enter the amount you received");
+    setBusy(true);
+    try { await onWin(Number(prize), prizeDate, month ?? chit.tenure); setPotOpen(false); }
+    finally { setBusy(false); }
+  };
+
+  const facts: Array<[string, string]> = [
+    ["Paid in so far", inr(s.paidTotal)],
+    ["Months paid", `${s.monthsPaid} of ${chit.tenure}`],
+    ["Still to pay", `${inr(s.nominalLeft)}${s.monthsLeft ? ` over ${s.monthsLeft} ${s.monthsLeft === 1 ? "month" : "months"}` : ""}`],
+    ...(s.dividendTotal > 0 ? [["Discounts received", inr(s.dividendTotal)] as [string, string]] : []),
+    ...(chit.won ? [["Pot received", `${inr(chit.won.amount)} on ${shortDate(chit.won.date)}`] as [string, string]] : []),
+  ];
+
   return (
-    <Dialog open onOpenChange={(v) => !v && onClose()}>
-      <DialogContent className="max-w-[420px] max-h-[90vh] overflow-y-auto">
-        <DialogHeader><DialogTitle className="flex items-center gap-2"><Users className="size-4" />{chit.name}</DialogTitle></DialogHeader>
-        <div className="space-y-3 text-sm">
-          <div className="grid grid-cols-2 gap-2 text-xs">
-            <div className="rounded-xl bg-muted/50 p-2.5"><div className="text-muted-foreground">Paid in</div><div className="font-bold text-sm">{inr(s.netPaid)}</div></div>
-            <div className="rounded-xl bg-muted/50 p-2.5"><div className="text-muted-foreground">Dividends</div><div className="font-bold text-sm">{inr(s.dividendTotal)}</div></div>
-            <div className="rounded-xl bg-muted/50 p-2.5"><div className="text-muted-foreground">Still to pay (nominal)</div><div className="font-bold text-sm">{inr(s.nominalLeft)}</div></div>
-            <div className="rounded-xl bg-muted/50 p-2.5"><div className="text-muted-foreground">{chit.won ? "Pot held after paying in" : "Months left"}</div><div className="font-bold text-sm">{chit.won ? inr(s.prizeHeld ?? 0) : s.monthsLeft}</div></div>
-          </div>
+    <>
+      <Header title={chit.name} subtitle={`${inr(chit.instalment)} a month · ${chit.tenure} months${chit.organiser ? ` · ${chit.organiser}` : ""}`} showBack onBack={onBack} right={<div className="size-8" />} />
+      <Screen>
+        <div className="px-5 pt-2 space-y-5">
+          <dl className="overflow-hidden rounded-2xl border border-border bg-card divide-y divide-border">
+            {facts.map(([k, v]) => (
+              <div key={k} className="flex items-center justify-between gap-3 px-4 py-3 text-sm"><dt className="text-muted-foreground">{k}</dt><dd className="text-right font-semibold text-foreground" style={{ fontVariantNumeric: "tabular-nums" }}>{v}</dd></div>
+            ))}
+          </dl>
 
-          {month !== null && !chit.closed && (
-            <div className="rounded-xl border p-3 space-y-2">
-              <div className="font-bold">Log month {month} of {chit.tenure} <span className="text-[11px] font-normal text-muted-foreground">· due {chitDueDate(chit, month)}</span></div>
-              <div className="grid grid-cols-2 gap-2">
-                <div><div className="text-[10px] font-bold uppercase text-muted-foreground mb-1">You paid ₹</div><input className={field} inputMode="decimal" value={paid} onChange={(e) => setPaid(sanitizeAmountInput(e.target.value))} /></div>
-                <div><div className="text-[10px] font-bold uppercase text-muted-foreground mb-1">Dividend ₹ (info)</div><input className={field} inputMode="decimal" value={dividend} onChange={(e) => setDividend(sanitizeAmountInput(e.target.value))} placeholder="0" /></div>
+          {chit.won && s.nominalLeft > 0 && (
+            <p className="rounded-2xl bg-warning/15 px-4 py-3 text-[13px] leading-relaxed text-foreground">You've taken the pot, so the {inr(s.nominalLeft)} left is money you owe. Net worth counts it that way until you finish paying. Add the pot to the account you kept it in (Net worth → Add) so it is counted as yours.</p>
+          )}
+
+          {month !== null && !chit.closed ? (
+            <section className="rounded-2xl border border-border bg-card p-4 space-y-4">
+              <div>
+                <h2 className="text-[15px] font-semibold text-foreground" style={{ lineHeight: 1.3 }}>Record month {month} of {chit.tenure}</h2>
+                <p className="text-xs text-muted-foreground">Due {shortDate(chitDueDate(chit, month))}</p>
               </div>
-              <input className={field} type="date" value={date} max={localISO()} onChange={(e) => setDate(e.target.value)} />
-              {err && <div className="text-xs text-rose-700">{err}</div>}
-              <button disabled={busy} onClick={async () => { setBusy(true); try { setErr(await onLog(chit, { month, paid: Number(paid), dividend: Number(dividend) || undefined, date })); } finally { setBusy(false); } }} className="w-full h-11 rounded-xl bg-[#1E3A8A] text-white font-bold disabled:opacity-40">Record instalment</button>
-              <div className="text-[10px] text-muted-foreground flex gap-1.5"><Info className="size-3 mt-px shrink-0" />Adds an expense under “Chit Fund”, which Reports counts as savings.</div>
-            </div>
+              <div className="grid grid-cols-2 gap-3">
+                <Labelled label="Amount you paid (₹)"><input className={field} type="number" inputMode="decimal" min="0" value={paid} onChange={(e) => { setPaid(e.target.value); setPayError(""); }} /></Labelled>
+                <Labelled label="Date paid"><input className={field} type="date" value={date} max={localISO()} onChange={(e) => setDate(e.target.value || localISO())} /></Labelled>
+              </div>
+              <Labelled label="Discount this month (₹, optional)" hint="If your instalment was reduced because someone took the pot early, note the saving here. It is only a note; the amount you paid is what counts.">
+                <input className={field} type="number" inputMode="decimal" min="0" placeholder="0" value={discount} onChange={(e) => { setDiscount(e.target.value); setPayError(""); }} />
+              </Labelled>
+              {payError && <p role="alert" className="text-[13px] font-semibold text-destructive">{payError}</p>}
+              <button onClick={() => void pay()} disabled={busy} className="w-full rounded-full bg-primary py-3 text-sm font-semibold text-primary-foreground disabled:opacity-60">Record payment</button>
+              <p className="text-xs text-muted-foreground">Also added to Activity under Chit Fund.</p>
+            </section>
+          ) : (
+            <p className="rounded-2xl border border-border bg-card px-4 py-3 text-[13px] text-muted-foreground">{chit.closed ? "This chit fund is closed." : "All instalments are paid. This chit fund is finished."}</p>
           )}
 
-          {!chit.won && month !== null && (
-            <div className="rounded-xl border p-3 space-y-2">
-              <div className="font-bold flex items-center gap-1.5"><Trophy className="size-4 text-amber-600" />Won the pot?</div>
-              <input className={field} inputMode="decimal" placeholder="Amount you received ₹" value={prize} onChange={(e) => setPrize(sanitizeAmountInput(e.target.value))} />
-              <button disabled={!(Number(prize) > 0) || busy} onClick={async () => { setBusy(true); try { await onWin(chit, Number(prize), date, month ?? 1); } finally { setBusy(false); } }} className="w-full h-11 rounded-xl border font-bold disabled:opacity-40">Record prize</button>
-              <div className="text-[10px] text-muted-foreground">Not counted as income — it is your pooled money returning, and you keep paying the remaining instalments.</div>
-            </div>
+          {/* The pot can be recorded any time before it is, including after the last instalment. */}
+          {!chit.won && !chit.closed && (
+            <section className="overflow-hidden rounded-2xl border border-border bg-card">
+              <button onClick={() => setPotOpen((v) => !v)} aria-expanded={potOpen} className="flex min-h-12 w-full items-center justify-between px-4 text-[13px] font-semibold text-foreground active:bg-muted transition-colors">
+                I've received the pot
+                <ChevronDown className={`size-4 text-muted-foreground transition-transform duration-150 ${potOpen ? "rotate-180" : ""}`} aria-hidden />
+              </button>
+              {potOpen && (
+                <div className="border-t border-border p-4 space-y-4">
+                  <div className="grid grid-cols-2 gap-3">
+                    <Labelled label="Amount received (₹)"><input className={field} type="number" inputMode="decimal" min="0" placeholder="90000" value={prize} onChange={(e) => { setPrize(e.target.value); setPrizeError(""); }} /></Labelled>
+                    <Labelled label="Date received"><input className={field} type="date" value={prizeDate} max={localISO()} onChange={(e) => setPrizeDate(e.target.value || localISO())} /></Labelled>
+                  </div>
+                  <p className="text-xs leading-relaxed text-muted-foreground">This is not counted as income. It is the group's pooled money, and you keep paying the remaining instalments.</p>
+                  {prizeError && <p role="alert" className="text-[13px] font-semibold text-destructive">{prizeError}</p>}
+                  <button onClick={() => void win()} disabled={busy} className="w-full rounded-full bg-primary py-3 text-sm font-semibold text-primary-foreground disabled:opacity-60">Record pot</button>
+                </div>
+              )}
+            </section>
           )}
-          {chit.won && <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-xs text-emerald-900">You received {inr(chit.won.amount)} on {chit.won.date}. {s.nominalLeft > 0 ? `${inr(s.nominalLeft)} of instalments remain — treat it as a loan you are repaying.` : ""}</div>}
 
-          <button onClick={() => onDelete(chit)} className="w-full h-10 rounded-xl border border-rose-200 text-rose-700 text-xs font-bold flex items-center justify-center gap-1.5"><Trash2 className="size-3.5" /> Delete this chit</button>
+          {chit.entries.length > 0 && (
+            <section>
+              <h2 className="mb-2 text-[13px] font-medium text-muted-foreground" style={{ lineHeight: 1.4 }}>Payments made</h2>
+              <div className="overflow-hidden rounded-2xl border border-border bg-card divide-y divide-border">
+                {[...chit.entries].sort((a, b) => b.month - a.month).map((e) => (
+                  <div key={e.month} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
+                    <span className="min-w-0 text-foreground">Month {e.month} <span className="text-xs text-muted-foreground">· {shortDate(e.date)}{e.dividend ? ` · discount ${inr(e.dividend)}` : ""}</span></span>
+                    <span className="shrink-0 font-semibold text-foreground" style={{ fontVariantNumeric: "tabular-nums" }}>{inr(e.paid)}</span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {confirmDelete ? (
+            <div className="rounded-2xl border border-border bg-card p-4 space-y-3">
+              <p className="text-[13px] text-foreground">Delete {chit.name}? Payments already added to Activity stay there.</p>
+              <div className="flex gap-2">
+                <button onClick={() => setConfirmDelete(false)} className="flex-1 rounded-full bg-muted py-2.5 text-xs font-semibold text-foreground">Keep</button>
+                <button onClick={() => void onDelete()} className="flex-1 rounded-full bg-destructive py-2.5 text-xs font-semibold text-destructive-foreground">Delete chit fund</button>
+              </div>
+            </div>
+          ) : (
+            <button onClick={() => setConfirmDelete(true)} className="text-xs font-semibold text-destructive underline underline-offset-2">Delete this chit fund</button>
+          )}
         </div>
-      </DialogContent>
-    </Dialog>
+      </Screen>
+    </>
   );
 }

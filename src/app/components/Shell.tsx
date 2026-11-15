@@ -1,5 +1,6 @@
 import { ReactNode, useEffect, useState } from "react";
 import { ChevronLeft } from "lucide-react";
+import { useNavigate } from "react-router";
 import { Avatar, AvatarFallback } from "./ui/avatar";
 import { NotificationBell } from "./NotificationBell";
 import { api } from "../lib/api";
@@ -14,6 +15,7 @@ type Props = {
 };
 
 export function Header({ title, subtitle, showBack, onBack, right }: Omit<Props, "children">) {
+  const navigate = useNavigate();
   const [initials, setInitials] = useState("U");
 
   useEffect(() => {
@@ -36,9 +38,11 @@ export function Header({ title, subtitle, showBack, onBack, right }: Omit<Props,
             <ChevronLeft className="size-5" />
           </button>
         ) : (
-          <Avatar className="size-10">
-            <AvatarFallback className="bg-primary/10 text-primary">{initials}</AvatarFallback>
-          </Avatar>
+          <button onClick={() => navigate("/profile")} aria-label="More" className="rounded-full active:scale-95 transition-transform">
+            <Avatar className="size-10">
+              <AvatarFallback className="bg-primary/10 text-primary">{initials}</AvatarFallback>
+            </Avatar>
+          </button>
         )}
         <div className="flex-1 min-w-0">
           {subtitle && <div className="text-xs text-muted-foreground mb-0.5" style={{ fontWeight: 500 }}>{subtitle}</div>}

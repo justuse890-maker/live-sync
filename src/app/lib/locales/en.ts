@@ -13,6 +13,9 @@ export const en = {
   "nav.buckets": "Buckets",
   "nav.coach": "Coach",
   "nav.profile": "Profile",
+  "nav.cards": "Cards",
+  "nav.more": "More",
+  "nav.split": "Split",
 
   // ─── Dashboard ───────────────────────────────────────────────────────
   "dashboard.goodMorning": "Good morning, {{name}}",
@@ -79,7 +82,7 @@ export const en = {
   "dashboard.addTransaction": "Add transaction",
 
   // ─── Profile ─────────────────────────────────────────────────────────
-  "profile.title": "Profile",
+  "profile.title": "More",
   "profile.manage": "Manage",
   "profile.netWorth": "Net worth",
   "profile.score": "Score",
@@ -92,7 +95,7 @@ export const en = {
   "profile.legal": "Legal",
   "profile.signOut": "Sign out",
   "profile.signOutConfirm": "Sign out of LiveSync?",
-  "profile.dataSafe": "Your data stays safely in the cloud.",
+  "profile.dataSafe": "Your data stays on this phone.",
   "profile.cancel": "Cancel",
   // Profile menu items
   "profile.netWorthCenter": "Net Worth Command Center",

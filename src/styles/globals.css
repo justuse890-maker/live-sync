@@ -138,6 +138,12 @@ body {
   color: var(--foreground) !important;
 }
 
+/* Those flattened surfaces were dark, so their secondary text used pale tints
+ * (slate-300, blue-200…) that vanish on white. Give them the standard muted ink. */
+.app-container :is([class*="bg-gradient"], [style*="linear-gradient"], [class*="bg-slate-800"], [class*="bg-slate-900"]):not([class*="bg-black"]) :is([class*="text-slate-1"], [class*="text-slate-2"], [class*="text-slate-3"], [class*="text-slate-4"], [class*="text-gray-1"], [class*="text-gray-2"], [class*="text-gray-3"], [class*="text-gray-4"], [class*="text-blue-1"], [class*="text-blue-2"], [class*="text-blue-3"], [class*="text-indigo-1"], [class*="text-indigo-2"], [class*="text-sky-1"], [class*="text-sky-2"], [class*="text-emerald-1"], [class*="text-emerald-2"], [class*="text-amber-1"], [class*="text-amber-2"]) {
+  color: var(--muted-foreground) !important;
+}
+
 /* Legacy indigo/blue UI accents resolve to the single product navy. Lighter
  * tints become neutral surfaces; semantic green, red and amber remain intact. */
 .app-container :is([class*="bg-indigo-50"], [class*="bg-indigo-100"], [class*="bg-blue-50"], [class*="bg-blue-100"], [class*="bg-violet-50"], [class*="bg-violet-100"], [class*="bg-purple-50"], [class*="bg-purple-100"]) {

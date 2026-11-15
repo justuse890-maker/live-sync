@@ -33,7 +33,7 @@ import { monthlyGreeting } from "../../lib/sparrow";
  * data behind it, the card shows an empty state with the exact action that
  * fills it — never a placeholder number.
  */
-export function Dashboard({ go, onAdd }: { go: (id: ScreenId) => void; onAdd?: () => void }) {
+export function Dashboard({ go, onAdd, onBack }: { go: (id: ScreenId) => void; onAdd?: () => void; onBack?: () => void }) {
   const store = useStore();
   const { ready, transactions, selectedMonth, setSelectedMonth, payBill } = store;
   const navigate = useNavigate();
@@ -53,11 +53,11 @@ export function Dashboard({ go, onAdd }: { go: (id: ScreenId) => void; onAdd?: (
 
   const snap = useMemo(() => computeSnapshot(store as any, selectedMonth), [
     store.transactions, store.assets, store.liabilities, store.investments, store.gold, store.properties,
-    store.structuredLoans, store.loans, store.budgets, store.buckets, store.goals, store.sips, store.insurance, selectedMonth,
+    store.structuredLoans, store.loans, store.budgets, store.buckets, store.goals, store.sips, store.insurance, store.bucketContributions, store.creditCards, store.chits, selectedMonth,
   ]);
   const prevSnap = useMemo(() => computeSnapshot(store as any, shiftMonth(selectedMonth, -1)), [
     store.transactions, store.assets, store.liabilities, store.investments, store.gold, store.properties,
-    store.structuredLoans, store.loans, store.budgets, store.buckets, store.goals, store.sips, store.insurance, selectedMonth,
+    store.structuredLoans, store.loans, store.budgets, store.buckets, store.goals, store.sips, store.insurance, store.bucketContributions, store.creditCards, store.chits, selectedMonth,
   ]);
   const insights = useMemo(() => buildInsights(snap, transactions as any), [snap, transactions]);
   const upcoming = useMemo(() => buildObligations(store as any, 30, 10), [
@@ -145,6 +145,12 @@ export function Dashboard({ go, onAdd }: { go: (id: ScreenId) => void; onAdd?: (
       {/* ── Header ── */}
       <div className="sticky top-0 z-20 bg-[#F8FAFC]/95 backdrop-blur-md border-b border-slate-200/50">
         <div className="px-5 pt-4 pb-3 flex items-center justify-between">
+          {onBack ? (
+            <div className="flex items-center gap-1 min-w-0">
+              <button onClick={onBack} aria-label="Back" className="p-2 -ml-2 rounded-full active:bg-slate-100"><ChevronLeft className="size-5" /></button>
+              <h1 className="text-lg font-bold text-slate-900 tracking-tight leading-tight truncate">Full overview</h1>
+            </div>
+          ) : (
           <div className="flex items-center gap-3 min-w-0">
             <div className="size-10 rounded-full bg-indigo-100 text-indigo-700 flex items-center justify-center font-bold text-sm ring-2 ring-indigo-200/60 shrink-0">
               {firstName ? firstName[0].toUpperCase() : "👋"}
@@ -156,6 +162,7 @@ export function Dashboard({ go, onAdd }: { go: (id: ScreenId) => void; onAdd?: (
               <button type="button" onClick={() => go("data-safety")} className="text-xs text-slate-500 font-medium flex items-center gap-1 text-left active:opacity-70" aria-label="On this phone, never sold, no SMS reading. Open Data & privacy"><Lock className="size-3" /> On this phone · never sold · no SMS reading</button>
             </div>
           </div>
+          )}
           <div className="flex items-center gap-2">
             <div className="flex items-center gap-1 bg-slate-100/90 border border-slate-200/60 rounded-xl px-1.5 py-0.5">
               <button onClick={() => { tap(); setSelectedMonth(shiftMonth(selectedMonth, -1)); }} className="size-6 rounded-lg hover:bg-white flex items-center justify-center text-slate-600 active:scale-90" aria-label="Previous month">

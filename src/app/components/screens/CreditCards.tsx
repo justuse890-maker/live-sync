@@ -19,16 +19,18 @@ import {
   Globe,
   Coins,
   ShieldAlert,
-  WalletCards
+  WalletCards,
+  ChevronDown,
+  CheckCircle2
 } from "lucide-react";
-import { useStore, type CreditCard, type CreditCardType, type CardNetwork } from "../../store";
+import { useStore, type CreditCard, type CreditCardType, type CardNetwork, type Tx } from "../../store";
 import { Header, Screen } from "../Shell";
 import { inr } from "../types";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
-import { getMonthKey, getCurrentMonthKey } from "../../lib/dateUtils";
-import { cardDueWarning, type CardDueLevel } from "../../lib/cardDue";
-import { cardDueMonthKey } from "../../lib/obligations";
+import { cardDueWarning } from "../../lib/cardDue";
+import { cardDueMonthKey, buildObligations, isCreditCardType } from "../../lib/obligations";
+import { cardSummaries, cycleRows, type CardSummary } from "../../lib/cardSummary";
 
 // Color palettes for card skins
 const CARD_THEMES = [
@@ -155,97 +157,43 @@ const emptyDraft = (): CardDraft => ({
   notes: "",
 });
 
-export function CreditCards({ onBack }: { onBack: () => void }) {
-  const { creditCards, transactions, selectedMonth, addCreditCard, updateCreditCard, removeCreditCard } = useStore();
+export function CreditCards(_props: { onBack?: () => void }) {
+  const store = useStore();
+  const { creditCards, allTransactions, addCreditCard, updateCreditCard, removeCreditCard } = store;
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<CreditCard | null>(null);
   const [activeTab, setActiveTab] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Calculate monthly spend & utilization metrics for each card
-  const metrics = useMemo(() => {
-    const targetMonth = selectedMonth || getCurrentMonthKey();
-    const result: Record<string, { spend: number; txCount: number; utilization: number; cardTxs: any[] }> = {};
+  // Same engine as Home (lib/cardSummary.ts), so a card never shows one figure here and another there.
+  const cardDues = useMemo(
+    () => buildObligations(store as any, 45, 10).filter((o) => o.source === "card"),
+    [store.notes, store.structuredLoans, store.subscriptions, store.creditCards, store.insurance, store.householdReminders, store.societyNotices, store.loans], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const summaries = useMemo(
+    () => cardSummaries(creditCards, allTransactions as any, cardDues, new Date(), { includeNonCredit: true }),
+    [creditCards, allTransactions, cardDues],
+  );
+  const creditSummaries = summaries.filter((s) => isCreditCardType(creditCards.find((c) => c.id === s.id)?.cardType));
+  const totalSpent = creditSummaries.reduce((sum, s) => sum + s.spentThisCycle, 0);
 
-    for (const card of creditCards) {
-      const cardTxs = transactions.filter(
-        (tx) => tx.creditCardId === card.id && tx.type === "expense" && getMonthKey(tx.date) === targetMonth
-      );
-      const spend = cardTxs.reduce((sum, tx) => sum + Math.abs(tx.amount), 0);
-      const limit = card.creditLimit || 0;
-      const utilization = limit > 0 ? Math.min(100, (spend / limit) * 100) : 0;
-      result[card.id] = { spend, txCount: cardTxs.length, utilization, cardTxs };
-    }
-    return result;
-  }, [creditCards, transactions, selectedMonth]);
+  const count = (pred: (c: CreditCard) => boolean) => creditCards.filter(pred).length;
+  const filters: Array<{ id: string; label: string; match: (c: CreditCard) => boolean }> = [
+    { id: "all", label: "All", match: () => true },
+    { id: "credit", label: "Credit", match: (c) => isCreditCardType(c.cardType) },
+    { id: "debit", label: "Debit", match: (c) => c.cardType === "debit" },
+    { id: "forex", label: "Forex", match: (c) => c.cardType === "forex" },
+    { id: "other", label: "Other", match: (c) => !isCreditCardType(c.cardType) && c.cardType !== "debit" && c.cardType !== "forex" },
+  ];
+  const activeFilter = filters.find((f) => f.id === activeTab) ?? filters[0];
+  const query = searchQuery.trim().toLowerCase();
 
-  // Aggregate Portfolio Stats
-  const portfolioStats = useMemo(() => {
-    const creditCardsList = creditCards.filter((c) => !c.cardType || c.cardType === "credit" || c.cardType === "corporate" || c.cardType === "rupay_upi");
-    const totalCreditLimit = creditCardsList.reduce((sum, c) => sum + (c.creditLimit || 0), 0);
-    const totalSpend = creditCards.reduce((sum, c) => sum + (metrics[c.id]?.spend || 0), 0);
-    const overallUtilization = totalCreditLimit > 0 ? Math.min(100, (totalSpend / totalCreditLimit) * 100) : 0;
-
-    // Find closest upcoming due date
-    let closestDue: { card: CreditCard; days: number; dateStr: string } | null = null;
-    const now = new Date();
-    const currentDay = now.getDate();
-
-    for (const c of creditCardsList) {
-      if (c.dueDate) {
-        let diff = c.dueDate - currentDay;
-        if (diff < 0) diff += 30; // next month
-        if (!closestDue || diff < closestDue.days) {
-          closestDue = {
-            card: c,
-            days: diff,
-            dateStr: `Due ${c.dueDate}${getOrdinal(c.dueDate)}`
-          };
-        }
-      }
-    }
-
-    return {
-      totalCards: creditCards.length,
-      creditCardsCount: creditCardsList.length,
-      debitCardsCount: creditCards.filter(c => c.cardType === "debit").length,
-      forexCardsCount: creditCards.filter(c => c.cardType === "forex").length,
-      totalCreditLimit,
-      totalSpend,
-      overallUtilization,
-      closestDue
-    };
-  }, [creditCards, metrics]);
-
-  // Filtered cards
-  const filteredCards = useMemo(() => {
-    return creditCards.filter((card) => {
-      // Tab filter
-      if (activeTab === "credit") {
-        if (card.cardType && card.cardType !== "credit" && card.cardType !== "rupay_upi") return false;
-      } else if (activeTab === "debit") {
-        if (card.cardType !== "debit") return false;
-      } else if (activeTab === "forex") {
-        if (card.cardType !== "forex") return false;
-      } else if (activeTab === "rupay") {
-        if (card.cardType !== "rupay_upi" && card.network !== "rupay") return false;
-      } else if (activeTab === "corporate") {
-        if (card.cardType !== "corporate" && card.cardType !== "fuel") return false;
-      }
-
-      // Search filter
-      if (searchQuery.trim()) {
-        const query = searchQuery.toLowerCase();
-        const matchesBank = (card.bankName || "").toLowerCase().includes(query);
-        const matchesName = (card.cardName || "").toLowerCase().includes(query);
-        const matchesDigits = (card.last4Digits || "").includes(query);
-        const matchesType = (card.cardType || "").toLowerCase().includes(query);
-        if (!matchesBank && !matchesName && !matchesDigits && !matchesType) return false;
-      }
-
-      return true;
-    });
-  }, [creditCards, activeTab, searchQuery]);
+  // Most urgent bill first: the order cardSummaries returns.
+  const shown = summaries
+    .map((s) => ({ summary: s, card: creditCards.find((c) => c.id === s.id) }))
+    .filter((r): r is { summary: CardSummary; card: CreditCard } => !!r.card)
+    .filter(({ card }) => activeFilter.match(card))
+    .filter(({ card }) => !query || `${card.bankName} ${card.cardName} ${card.last4Digits} ${card.cardType ?? ""}`.toLowerCase().includes(query));
 
   const beginAdd = () => { setEditing(null); setOpen(true); };
   const beginEdit = (card: CreditCard) => { setEditing(card); setOpen(true); };
@@ -253,201 +201,70 @@ export function CreditCards({ onBack }: { onBack: () => void }) {
   return (
     <>
       <Header
-        title="Card Desk"
-        subtitle="Manage Credit, Debit, Forex & RuPay Cards"
-        showBack
-        onBack={onBack}
+        title="Cards"
         right={
-          <Button
-            type="button"
-            size="icon"
-            className="rounded-full size-10 shadow-md bg-indigo-600 hover:bg-indigo-700 text-white"
-            onClick={beginAdd}
-          >
+          <button type="button" onClick={beginAdd} aria-label="Add card" className="size-10 rounded-full bg-primary text-primary-foreground flex items-center justify-center active:scale-95 transition-transform">
             <Plus className="size-5" />
-          </Button>
+          </button>
         }
       />
 
       <Screen>
-        <div className="px-5 pt-4 pb-12 space-y-4">
-          
-          {/* Security & Privacy Banner */}
-          <div className="rounded-2xl bg-gradient-to-r from-indigo-900/90 to-slate-900 p-4 border border-indigo-500/20 text-white shadow-md">
-            <div className="flex items-start gap-3">
-              <div className="size-8 rounded-xl bg-indigo-500/20 flex items-center justify-center shrink-0 border border-indigo-400/30">
-                <ShieldCheck className="size-4 text-indigo-400" />
+        <div className="px-5 pt-2 space-y-4">
+          {creditSummaries.length > 1 && (
+            <p className="text-[13px] text-muted-foreground">
+              <span className="font-semibold text-foreground">{inr(totalSpent)}</span> spent this cycle across {creditSummaries.length} credit cards
+            </p>
+          )}
+
+          {creditCards.length > 3 && (
+            <div className="space-y-2">
+              <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                {filters.filter((f) => f.id === "all" || count(f.match) > 0).map((f) => (
+                  <button
+                    key={f.id}
+                    onClick={() => setActiveTab(f.id)}
+                    aria-pressed={activeTab === f.id}
+                    className={`px-3.5 py-2 rounded-full text-xs font-semibold whitespace-nowrap transition-colors ${activeTab === f.id ? "bg-primary text-primary-foreground" : "bg-card border border-border text-muted-foreground"}`}
+                  >
+                    {f.label} {count(f.match)}
+                  </button>
+                ))}
               </div>
-              <div className="space-y-1">
-                <div className="text-xs font-bold text-indigo-200">Private &amp; Secure Card Desk</div>
-                <p className="text-[11px] text-slate-300 leading-relaxed">
-                  Track credit limits, billing dates, reward milestones and link cards to your expenses. 
-                  <strong className="text-white"> LiveSync never asks for full card numbers, CVV, PIN or OTP.</strong>
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* Portfolio Overview Hero Card */}
-          {creditCards.length > 0 && (
-            <div className="rounded-3xl bg-card border border-border/70 p-5 shadow-sm space-y-4">
-              <div className="flex justify-between items-start">
-                <div>
-                  <div className="text-[10px] uppercase font-extrabold tracking-wider text-muted-foreground">
-                    Aggregated Card Spends (This Month)
-                  </div>
-                  <div className="font-display text-2xl font-black text-foreground mt-0.5">
-                    {inr(portfolioStats.totalSpend)}
-                  </div>
-                  {portfolioStats.totalCreditLimit > 0 && (
-                    <div className="text-xs text-muted-foreground mt-0.5">
-                      of {inr(portfolioStats.totalCreditLimit)} combined limit
-                    </div>
-                  )}
-                </div>
-
-                <div className="text-right">
-                  <div className="text-[10px] uppercase font-bold tracking-wider text-muted-foreground">
-                    Credit Utilization
-                  </div>
-                  <div className={`text-base font-extrabold mt-0.5 ${
-                    portfolioStats.overallUtilization > 50 ? "text-rose-600" :
-                    portfolioStats.overallUtilization > 30 ? "text-amber-600" : "text-emerald-600"
-                  }`}>
-                    {portfolioStats.overallUtilization.toFixed(1)}%
-                  </div>
-                  <div className="text-[10px] text-muted-foreground">
-                    {portfolioStats.overallUtilization <= 30 ? "Optimal (<30%)" : "High (Impacts Score)"}
-                  </div>
-                </div>
-              </div>
-
-              {/* Progress bar */}
-              {portfolioStats.totalCreditLimit > 0 && (
-                <div>
-                  <div className="h-2.5 rounded-full bg-muted overflow-hidden">
-                    <div
-                      className={`h-full rounded-full transition-all duration-500 ${
-                        portfolioStats.overallUtilization > 50 ? "bg-rose-500" :
-                        portfolioStats.overallUtilization > 30 ? "bg-amber-500" : "bg-emerald-500"
-                      }`}
-                      style={{ width: `${Math.min(100, portfolioStats.overallUtilization)}%` }}
-                    />
-                  </div>
-                  <div className="flex justify-between text-[10px] text-muted-foreground mt-1.5 font-medium">
-                    <span>Safe Zone: 0% – 30%</span>
-                    <span>Available Credit: {inr(Math.max(0, portfolioStats.totalCreditLimit - portfolioStats.totalSpend))}</span>
-                  </div>
-                </div>
-              )}
-
-              {/* Quick stat chips */}
-              <div className="grid grid-cols-2 gap-2 pt-1 border-t border-border/50">
-                <div className="bg-muted/40 rounded-xl p-2.5 flex items-center gap-2.5">
-                  <div className="size-7 rounded-lg bg-indigo-500/10 flex items-center justify-center text-indigo-600">
-                    <WalletCards className="size-4" />
-                  </div>
-                  <div>
-                    <div className="text-[10px] text-muted-foreground">Total Cards</div>
-                    <div className="text-xs font-bold text-foreground">
-                      {portfolioStats.totalCards} ({portfolioStats.creditCardsCount} Credit, {portfolioStats.debitCardsCount} Debit)
-                    </div>
-                  </div>
-                </div>
-
-                <div className="bg-muted/40 rounded-xl p-2.5 flex items-center gap-2.5">
-                  <div className="size-7 rounded-lg bg-amber-500/10 flex items-center justify-center text-amber-600">
-                    <CalendarDays className="size-4" />
-                  </div>
-                  <div>
-                    <div className="text-[10px] text-muted-foreground">Upcoming Bill</div>
-                    <div className="text-xs font-bold text-foreground">
-                      {portfolioStats.closestDue ? (
-                        `${portfolioStats.closestDue.card.cardName} (${portfolioStats.closestDue.days === 0 ? "Today" : `in ${portfolioStats.closestDue.days}d`})`
-                      ) : "No due dates"}
-                    </div>
-                  </div>
-                </div>
-              </div>
+              <Input placeholder="Search by bank, card name or last 4 digits" aria-label="Search cards" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="h-10 text-sm rounded-xl" />
             </div>
           )}
 
-          {/* Filter Tabs & Search */}
-          <div className="space-y-2">
-            <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
-              {[
-                { id: "all", label: `All (${creditCards.length})` },
-                { id: "credit", label: `Credit (${creditCards.filter(c => !c.cardType || c.cardType === "credit").length})` },
-                { id: "debit", label: `Debit (${creditCards.filter(c => c.cardType === "debit").length})` },
-                { id: "forex", label: `Forex (${creditCards.filter(c => c.cardType === "forex").length})` },
-                { id: "rupay", label: `RuPay UPI (${creditCards.filter(c => c.cardType === "rupay_upi" || c.network === "rupay").length})` },
-                { id: "corporate", label: `Corporate (${creditCards.filter(c => c.cardType === "corporate" || c.cardType === "fuel").length})` },
-              ].map((tab) => (
-                <button
-                  key={tab.id}
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition ${
-                    activeTab === tab.id
-                      ? "bg-indigo-600 text-white shadow-sm"
-                      : "bg-card border border-border text-muted-foreground hover:bg-muted"
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
+          {creditCards.length === 0 ? (
+            <EmptyState onAdd={beginAdd} />
+          ) : shown.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-border bg-card p-6 text-center">
+              <div className="text-sm font-semibold text-foreground">No cards match</div>
+              <button onClick={() => { setActiveTab("all"); setSearchQuery(""); }} className="mt-3 rounded-full bg-muted px-4 py-2 text-xs font-semibold text-foreground">Clear filters</button>
             </div>
-
-            {creditCards.length > 3 && (
-              <Input
-                placeholder="Search card by bank, name or last 4 digits..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="h-9 text-xs rounded-xl"
-              />
-            )}
-          </div>
-
-          {/* Cards List or Empty State */}
-          {filteredCards.length === 0 ? (
-            creditCards.length === 0 ? (
-              <EmptyState onAdd={beginAdd} />
-            ) : (
-              <div className="text-center py-10 rounded-2xl border border-dashed border-border bg-card p-6">
-                <CreditCardIcon className="size-8 mx-auto text-muted-foreground opacity-40 mb-2" />
-                <div className="font-bold text-sm">No cards match this filter</div>
-                <p className="text-xs text-muted-foreground mt-1">Try selecting another filter or clear search.</p>
-                <Button variant="outline" size="sm" className="mt-4 rounded-xl" onClick={() => { setActiveTab("all"); setSearchQuery(""); }}>
-                  Clear Filters
-                </Button>
-              </div>
-            )
           ) : (
             <div className="space-y-4">
-              {filteredCards.map((card) => {
-                const cardMetric = metrics[card.id] || { spend: 0, txCount: 0, utilization: 0, cardTxs: [] };
-                return (
-                  <CardTile
-                    key={card.id}
-                    card={card}
-                    spend={cardMetric.spend}
-                    txCount={cardMetric.txCount}
-                    utilization={cardMetric.utilization}
-                    cardTxs={cardMetric.cardTxs}
-                    onEdit={() => beginEdit(card)}
-                    onRemove={() => removeCreditCard(card.id)}
-                  />
-                );
-              })}
-
-              <button
-                onClick={beginAdd}
-                className="w-full rounded-2xl border-2 border-dashed border-border py-4 text-xs font-bold text-muted-foreground hover:border-indigo-500/50 hover:text-indigo-600 hover:bg-indigo-500/5 transition flex items-center justify-center gap-2"
-              >
-                <Plus className="size-4" /> Add another card (Credit, Debit, Forex &amp; UPI)
+              {shown.map(({ card, summary }) => (
+                <CardTile
+                  key={card.id}
+                  card={card}
+                  summary={summary}
+                  rows={cycleRows(card.id, allTransactions, summary.cycleFrom)}
+                  onUpdate={updateCreditCard}
+                  onEdit={() => beginEdit(card)}
+                  onRemove={() => removeCreditCard(card.id)}
+                />
+              ))}
+              <button onClick={beginAdd} className="flex w-full items-center justify-center gap-2 rounded-2xl border border-dashed border-border py-4 text-sm font-semibold text-foreground active:scale-[0.99] transition-transform">
+                <Plus className="size-4" aria-hidden /> Add another card
               </button>
             </div>
           )}
 
+          <p className="flex items-start gap-2 px-1 pb-2 text-xs leading-relaxed text-muted-foreground">
+            <ShieldCheck className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+            LiveSync never asks for full card numbers, CVV, PIN or OTP. Only the last four digits are kept, on this phone.
+          </p>
         </div>
       </Screen>
 
@@ -469,239 +286,191 @@ export function CreditCards({ onBack }: { onBack: () => void }) {
   );
 }
 
-// ===================== INDIVIDUAL CARD TILE =====================
-function CardTile({
-  card,
-  spend,
-  txCount,
-  utilization,
-  cardTxs = [],
-  onEdit,
-  onRemove,
-}: {
+const shortDate = (ymd: string) => new Date(`${ymd}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+
+function dueLine(s: CardSummary): string {
+  const on = s.dueOn ? `Due ${shortDate(s.dueOn)}` : "Due";
+  if (s.status === "overdue") return `${on} · overdue by ${-(s.dueInDays ?? 0)} ${s.dueInDays === -1 ? "day" : "days"}`;
+  if (s.dueInDays === 0) return `${on} · today`;
+  if (s.dueInDays === 1) return `${on} · tomorrow`;
+  return `${on} · in ${s.dueInDays} days`;
+}
+
+const limitTone = (pct: number) => (pct >= 75 ? "bg-destructive" : pct >= 30 ? "bg-warning" : "bg-brand");
+
+// ===================== ONE CARD =====================
+/** Bill first (what is due, when, and the two things you can do about it), then limit used, then spending. Everything else sits behind Details. */
+function CardTile({ card, summary, rows, onUpdate, onEdit, onRemove }: {
   card: CreditCard;
-  spend: number;
-  txCount: number;
-  utilization: number;
-  cardTxs?: any[];
+  summary: CardSummary;
+  rows: Tx[];
+  onUpdate: (c: CreditCard) => Promise<void>;
   onEdit: () => void;
   onRemove: () => void;
 }) {
-  const cardTypeInfo = CARD_TYPES.find((t) => t.id === card.cardType) || CARD_TYPES[0];
-  const networkInfo = CARD_NETWORKS.find((n) => n.id === card.network) || CARD_NETWORKS[0];
+  const [details, setDetails] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+  const [billOpen, setBillOpen] = useState(false);
+  const [bill, setBill] = useState("");
+  const [billError, setBillError] = useState("");
+  const [confirmRemove, setConfirmRemove] = useState(false);
 
-  const isCredit = !card.cardType || card.cardType === "credit" || card.cardType === "corporate" || card.cardType === "rupay_upi";
-  const dueInfo = card.dueDate ? dueText(card.dueDate) : null;
-  const statusColor = utilization >= 50 ? "text-rose-600" : utilization >= 30 ? "text-amber-600" : "text-emerald-600";
+  const credit = isCreditCardType(card.cardType);
+  const typeLabel = (CARD_TYPES.find((t) => t.id === card.cardType) || CARD_TYPES[0]).label;
+  const networkLabel = (CARD_NETWORKS.find((n) => n.id === card.network) || CARD_NETWORKS[0]).label;
+  const urgent = summary.status === "overdue" || summary.status === "due_soon";
+  const dueMonth = summary.dueOn?.slice(0, 7);
+
+  // Why the bill matters, in plain words, once it is within 10 days (wording from lib/cardDue.ts).
+  const advice = summary.dueInDays !== null && summary.dueInDays <= 10
+    ? cardDueWarning({
+        daysLeft: summary.dueInDays,
+        statementDue: summary.due ?? undefined,
+        minDue: card.statementDueFor === dueMonth ? card.minDue : undefined,
+        cardLabel: summary.label,
+      }).body
+    : null;
+
+  const saveBill = async () => {
+    const amount = Number(bill);
+    if (!Number.isFinite(amount) || amount <= 0) { setBillError("Enter an amount above zero"); return; }
+    if (!dueMonth) return;
+    await onUpdate({ ...card, statementDue: amount, statementDueFor: dueMonth });
+    setBillOpen(false); setBill(""); setBillError("");
+  };
+
+  const detailRows: Array<[string, string]> = [
+    ["Type", typeLabel],
+    ["Network", networkLabel],
+    ...(card.statementDate ? [["Statement day", `${card.statementDate}${getOrdinal(card.statementDate)} of the month`] as [string, string]] : []),
+    ...(card.dueDate ? [["Payment day", `${card.dueDate}${getOrdinal(card.dueDate)} of the month`] as [string, string]] : []),
+    ...(card.expiryMonth || card.expiryYear ? [["Valid until", `${card.expiryMonth || "MM"}/${card.expiryYear || "YY"}`] as [string, string]] : []),
+    ...(card.rewardRate ? [["Rewards", `${card.rewardRate}% ${card.rewardType || "rewards"}`] as [string, string]] : []),
+    ["Annual fee", card.isLifetimeFree ? "Lifetime free" : card.annualFee ? inr(card.annualFee) : "None recorded"],
+  ];
 
   return (
-    <div className="rounded-3xl bg-card border border-border/80 overflow-hidden shadow-sm hover:shadow-md transition-all">
-      
-      {/* Visual Realistic Credit Card */}
-      <div
-        className="relative p-5 text-white overflow-hidden"
-        style={{
-          background: `linear-gradient(135deg, ${card.color || "#4338CA"} 0%, #0F172A 100%)`
-        }}
-      >
-        {/* Specular Card Shine overlay */}
-        <div className="absolute inset-0 bg-gradient-to-tr from-white/0 via-white/5 to-white/15 pointer-events-none" />
-        
-        {/* Top Card Row */}
-        <div className="flex justify-between items-start gap-2 relative z-10">
-          <div className="min-w-0 flex-1">
-            <div className="text-[11px] uppercase tracking-widest text-white/80 font-bold truncate">
-              {card.bankName || "Bank"}
-            </div>
-            <div className="font-display font-black text-lg text-white tracking-wide mt-0.5 truncate">
-              {card.cardName || "Payment Card"}
-            </div>
-          </div>
-
-          <div className="flex flex-col items-end gap-1 shrink-0">
-            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-white/20 backdrop-blur-md text-white border border-white/20 whitespace-nowrap">
-              {cardTypeInfo.label}
-            </span>
-            {card.isLifetimeFree && (
-              <span className="text-[9px] font-bold text-amber-300 flex items-center gap-0.5 whitespace-nowrap">
-                👑 Lifetime Free
-              </span>
-            )}
-          </div>
-        </div>
-
-        {/* Chip & Contactless Visual */}
-        <div className="flex items-center gap-3 my-4 relative z-10">
-          {/* EMV Chip */}
-          <div className="w-9 h-7 rounded-md bg-gradient-to-br from-amber-200 via-amber-300 to-amber-400 p-0.5 shadow-inner flex flex-col justify-between border border-amber-500/40">
-            <div className="w-full h-px bg-amber-600/40 mt-1" />
-            <div className="w-full h-px bg-amber-600/40" />
-            <div className="w-full h-px bg-amber-600/40 mb-1" />
-          </div>
-          {/* Contactless symbol */}
-          <svg className="size-4 text-white/60" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-            <path d="M8.5 16.5a5 5 0 0 1 0-9" />
-            <path d="M12 19a8.5 8.5 0 0 0 0-14" />
-            <path d="M15.5 21.5a12 12 0 0 0 0-19" />
-          </svg>
-        </div>
-
-        {/* Card Number & Expiry & Network */}
-        <div className="flex justify-between items-end gap-2 relative z-10 pt-1">
+    <div className="overflow-hidden rounded-2xl border border-border bg-card">
+      <div className="p-4 space-y-4">
+        <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <div className="font-mono tracking-[0.2em] text-sm text-white/90 font-bold whitespace-nowrap">
-              •••• •••• •••• {card.last4Digits || "0000"}
-            </div>
-            {(card.expiryMonth || card.expiryYear) && (
-              <div className="text-[10px] font-mono text-white/70 mt-1">
-                VALID THRU: {card.expiryMonth || "MM"}/{card.expiryYear || "YY"}
-              </div>
-            )}
+            <div className="truncate text-[15px] font-semibold text-foreground">{summary.label}</div>
+            <div className="truncate text-xs text-muted-foreground">{card.bankName} ••{card.last4Digits || "0000"}</div>
           </div>
-
-          <div className="text-right shrink-0">
-            <div className="px-2.5 py-1 rounded-md bg-black/40 backdrop-blur-md text-[11px] font-black tracking-wider uppercase text-white border border-white/10 whitespace-nowrap">
-              {networkInfo.label}
-            </div>
-          </div>
+          {!credit && <span className="shrink-0 rounded-full bg-muted px-2.5 py-1 text-[11px] font-semibold text-muted-foreground">{typeLabel}</span>}
         </div>
-      </div>
 
-      {/* Card Info & Usage Metrics */}
-      <div className="p-4 space-y-3">
-        {/* Spend & Limit Usage */}
-        <div className="flex justify-between items-baseline gap-2">
-          <div className="min-w-0">
-            <div className="text-[10px] uppercase font-bold tracking-wider text-muted-foreground whitespace-nowrap">
-              Tracked Spend This Month
-            </div>
-            <div className="font-display font-black text-lg text-foreground mt-0.5 whitespace-nowrap">
-              {inr(spend)} <span className="text-xs font-normal text-muted-foreground">({txCount} txs)</span>
-            </div>
-          </div>
-
-          {isCredit && card.creditLimit ? (
-            <div className="text-right shrink-0">
-              <div className={`text-xs font-extrabold ${statusColor} whitespace-nowrap`}>
-                {utilization.toFixed(0)}% limit used
+        {credit && (
+          <div>
+            {summary.status === "no_due_date" ? (
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-sm text-muted-foreground">No payment day set</span>
+                <button onClick={onEdit} className="rounded-full bg-muted px-3.5 py-2 text-xs font-semibold text-foreground">Set due date</button>
               </div>
-              <div className="text-[10px] text-muted-foreground whitespace-nowrap">
-                Limit: {inr(card.creditLimit)}
+            ) : summary.status === "paid" ? (
+              <div className="flex items-center justify-between gap-3">
+                <span className="flex items-center gap-1.5 text-sm font-semibold text-foreground"><CheckCircle2 className="size-4 text-success" aria-hidden /> Bill paid for this cycle</span>
+                {card.statementPaidFor && (
+                  <button onClick={() => onUpdate({ ...card, statementPaidFor: undefined })} className="rounded-full px-3 py-2 text-xs font-semibold text-muted-foreground underline underline-offset-2">Undo</button>
+                )}
               </div>
-            </div>
-          ) : (
-            card.creditLimit ? (
-              <div className="text-right shrink-0">
-                <div className="text-xs font-bold text-foreground whitespace-nowrap">
-                  Limit: {inr(card.creditLimit)}
+            ) : (
+              <>
+                <div className="text-xs text-muted-foreground">Bill to pay</div>
+                <div className="mt-0.5 font-bold leading-none text-foreground" style={{ fontSize: summary.due !== null ? 30 : 16, letterSpacing: "-0.02em", fontVariantNumeric: "tabular-nums" }}>
+                  {summary.due !== null ? inr(summary.due) : "Amount not added yet"}
                 </div>
-                <div className="text-[10px] text-muted-foreground whitespace-nowrap">Daily / Per-tx</div>
-              </div>
-            ) : null
-          )}
-        </div>
+                <div className={`mt-1.5 text-xs ${urgent ? "font-semibold text-destructive" : "text-muted-foreground"}`}>{dueLine(summary)}</div>
+                {advice && <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{advice}</p>}
+                {card.statementPaidFor && dueMonth && card.statementPaidFor < dueMonth && (
+                  <p className="mt-2 text-xs text-muted-foreground">Last bill marked paid · <button onClick={() => onUpdate({ ...card, statementPaidFor: undefined })} className="font-semibold underline underline-offset-2">Undo</button></p>
+                )}
 
-        {/* Progress bar if limit exists */}
-        {card.creditLimit ? (
-          <div className="h-2 rounded-full bg-muted overflow-hidden">
-            <div
-              className={`h-full rounded-full transition-all duration-300 ${
-                utilization >= 50 ? "bg-rose-500" : utilization >= 30 ? "bg-amber-500" : "bg-emerald-500"
-              }`}
-              style={{ width: `${Math.min(100, utilization)}%` }}
-            />
-          </div>
-        ) : null}
-
-        {/* Card Features / Due Dates Grid */}
-        <div className="grid grid-cols-2 gap-2 text-xs">
-          {isCredit && card.dueDate ? (
-            <div className="rounded-xl bg-muted/50 p-2.5 border border-border/40">
-              <div className="flex items-center gap-1 text-[11px] text-muted-foreground font-semibold">
-                <CalendarDays className="size-3.5 text-indigo-600" /> Payment Due
-              </div>
-              <div className="font-bold text-foreground mt-0.5">
-                {card.dueDate}{getOrdinal(card.dueDate)} of month
-                <span className="text-[10px] text-indigo-600 block font-normal">({dueInfo})</span>
-              </div>
-            </div>
-          ) : (
-            <div className="rounded-xl bg-muted/50 p-2.5 border border-border/40">
-              <div className="text-[11px] text-muted-foreground font-semibold">
-                Card Type
-              </div>
-              <div className="font-bold text-foreground mt-0.5">
-                {cardTypeInfo.label}
-              </div>
-            </div>
-          )}
-
-          <div className="rounded-xl bg-muted/50 p-2.5 border border-border/40">
-            <div className="flex items-center gap-1 text-[11px] text-muted-foreground font-semibold">
-              <Percent className="size-3.5 text-amber-600" /> Reward Perk
-            </div>
-            <div className="font-bold text-foreground mt-0.5">
-              {card.rewardRate ? (
-                `${card.rewardRate}% ${card.rewardType || "Rewards"}`
-              ) : (
-                card.isLifetimeFree ? "Lifetime Free" : card.annualFee ? `₹${card.annualFee}/yr` : "Standard"
-              )}
-            </div>
-          </div>
-        </div>
-
-        {isCredit && card.dueDate && <CardDueBanner card={card} />}
-
-        {/* Notes / Perks */}
-        {card.notes && (
-          <div className="text-xs bg-indigo-50/50 border border-indigo-100 rounded-xl p-2.5 text-indigo-950 flex items-start gap-2">
-            <Sparkles className="size-3.5 text-indigo-600 shrink-0 mt-0.5" />
-            <span className="text-[11px] leading-relaxed">{card.notes}</span>
+                {billOpen ? (
+                  <div className="mt-3 space-y-2">
+                    <div className="flex gap-2">
+                      <Input
+                        type="number" inputMode="decimal" min="0" autoFocus value={bill}
+                        onChange={(e) => { setBill(e.target.value); setBillError(""); }}
+                        onKeyDown={(e) => { if (e.key === "Enter") void saveBill(); }}
+                        placeholder="Total due on the statement" aria-label="Bill amount"
+                        aria-invalid={!!billError} className="h-10 flex-1 rounded-xl text-sm"
+                      />
+                      <button onClick={() => void saveBill()} className="rounded-full bg-primary px-4 text-xs font-semibold text-primary-foreground">Save</button>
+                      <button onClick={() => { setBillOpen(false); setBill(""); setBillError(""); }} className="rounded-full bg-muted px-3 text-xs font-semibold text-foreground">Cancel</button>
+                    </div>
+                    {billError && <p role="alert" className="text-xs text-destructive">{billError}</p>}
+                  </div>
+                ) : (
+                  <div className="mt-3 flex gap-2">
+                    <button onClick={() => dueMonth && onUpdate({ ...card, statementPaidFor: dueMonth })} className="flex-1 rounded-full bg-primary py-2.5 text-[13px] font-semibold text-primary-foreground active:scale-[0.98] transition-transform">Mark paid</button>
+                    <button onClick={() => { setBill(summary.due !== null ? String(summary.due) : ""); setBillOpen(true); }} className="flex-1 rounded-full border border-border py-2.5 text-[13px] font-semibold text-foreground active:scale-[0.98] transition-transform">
+                      {summary.due !== null ? "Change amount" : "Enter bill amount"}
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
           </div>
         )}
 
-        {/* Tracked Card Expenses List */}
-        {cardTxs && cardTxs.length > 0 && (
-          <div className="rounded-2xl bg-muted/40 border border-border/50 p-3 space-y-2">
-            <div className="flex justify-between items-center text-[10px] uppercase font-bold text-muted-foreground tracking-wider">
-              <span>Card Expenses This Month</span>
-              <span className="text-indigo-600 font-extrabold">{cardTxs.length} logged</span>
+        <div>
+          <div className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground">
+            <span><span className="text-sm font-semibold text-foreground" style={{ fontVariantNumeric: "tabular-nums" }}>{inr(summary.spentThisCycle)}</span> spent since {shortDate(summary.cycleFrom)}</span>
+            {summary.limitUsedPct !== null && card.creditLimit ? <span className="shrink-0">{summary.limitUsedPct}% of {inr(card.creditLimit)}</span> : null}
+          </div>
+          {summary.limitUsedPct !== null && (
+            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted" aria-hidden>
+              <div className={`h-full rounded-full ${limitTone(summary.limitUsedPct)}`} style={{ width: `${Math.max(summary.limitUsedPct, 2)}%` }} />
             </div>
-            <div className="space-y-1.5">
-              {cardTxs.slice(0, 5).map((t: any) => (
-                <div key={t.id} className="flex justify-between items-center text-xs py-1 border-b border-border/30 last:border-0">
-                  <div className="min-w-0 flex-1 truncate font-semibold text-foreground">
-                    {t.merchant || t.title || t.category}
-                    <span className="text-[10px] text-muted-foreground font-normal ml-1.5 font-mono">({t.date})</span>
-                  </div>
-                  <div className="font-bold text-rose-600 shrink-0 ml-2">
-                    -{inr(Math.abs(t.amount))}
-                  </div>
+          )}
+        </div>
+
+        {rows.length > 0 && (
+          <div>
+            <div className="divide-y divide-border">
+              {(showAll ? rows : rows.slice(0, 5)).map((t) => (
+                <div key={t.id} className="flex items-center justify-between gap-3 py-2 text-[13px]">
+                  <span className="min-w-0 truncate text-foreground">{t.merchant || t.title || t.category} <span className="text-xs text-muted-foreground">· {shortDate(String(t.date).slice(0, 10))}</span></span>
+                  <span className="shrink-0 font-semibold text-foreground" style={{ fontVariantNumeric: "tabular-nums" }}>{inr(Math.abs(t.amount))}</span>
                 </div>
               ))}
             </div>
+            {rows.length > 5 && (
+              <button onClick={() => setShowAll((v) => !v)} className="mt-1 py-2 text-xs font-semibold text-foreground underline underline-offset-2">{showAll ? "Show fewer" : `Show all ${rows.length}`}</button>
+            )}
           </div>
         )}
-
-        {/* Tile Actions */}
-        <div className="flex gap-2 pt-1">
-          <button
-            onClick={onEdit}
-            className="flex-1 border border-border rounded-xl py-2 text-xs font-bold flex justify-center items-center gap-1.5 hover:bg-muted transition text-foreground"
-          >
-            <Pencil className="size-3.5 text-muted-foreground" /> Edit Details
-          </button>
-          
-          <button
-            onClick={onRemove}
-            className="px-3 border border-rose-200 text-rose-600 rounded-xl hover:bg-rose-50 transition flex items-center justify-center"
-            aria-label={`Remove ${card.cardName}`}
-          >
-            <Trash2 className="size-3.5" />
-          </button>
-        </div>
-
       </div>
+
+      <button onClick={() => setDetails((v) => !v)} aria-expanded={details} className="flex min-h-12 w-full items-center justify-between border-t border-border px-4 text-[13px] font-semibold text-foreground active:bg-muted transition-colors">
+        Details
+        <ChevronDown className={`size-4 text-muted-foreground transition-transform duration-150 ${details ? "rotate-180" : ""}`} aria-hidden />
+      </button>
+      {details && (
+        <div className="border-t border-border bg-background/60 p-4 space-y-3">
+          <dl className="space-y-1.5 text-[13px]">
+            {detailRows.map(([k, v]) => (
+              <div key={k} className="flex justify-between gap-3"><dt className="text-muted-foreground">{k}</dt><dd className="text-right font-medium text-foreground">{v}</dd></div>
+            ))}
+          </dl>
+          {card.notes && <p className="text-xs leading-relaxed text-muted-foreground">{card.notes}</p>}
+          {confirmRemove ? (
+            <div className="space-y-2">
+              <p className="text-xs text-muted-foreground">Remove this card? Expenses already recorded on it stay in Activity.</p>
+              <div className="flex gap-2">
+                <button onClick={() => setConfirmRemove(false)} className="flex-1 rounded-full bg-muted py-2.5 text-xs font-semibold text-foreground">Keep card</button>
+                <button onClick={onRemove} className="flex-1 rounded-full bg-destructive py-2.5 text-xs font-semibold text-destructive-foreground">Remove card</button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex gap-2">
+              <button onClick={onEdit} className="flex flex-1 items-center justify-center gap-1.5 rounded-full border border-border py-2.5 text-xs font-semibold text-foreground"><Pencil className="size-3.5" aria-hidden /> Edit card</button>
+              <button onClick={() => setConfirmRemove(true)} className="flex items-center justify-center gap-1.5 rounded-full border border-border px-4 py-2.5 text-xs font-semibold text-destructive"><Trash2 className="size-3.5" aria-hidden /> Remove</button>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -771,7 +540,7 @@ function CardForm({
         dueDate: draft.dueDate ? Number(draft.dueDate) : undefined,
         statementDue: draft.statementDue ? Number(draft.statementDue) : undefined,
         minDue: draft.statementDue && draft.minDue ? Number(draft.minDue) : undefined,
-        statementDueFor: draft.statementDue && draft.dueDate ? cardDueMonthKey(Number(draft.dueDate)) : undefined,
+        statementDueFor: draft.statementDue && draft.dueDate ? cardDueMonthKey(Number(draft.dueDate), new Date(), draft.statementPaidFor) : undefined,
         annualFee: draft.annualFee ? Number(draft.annualFee) : 0,
         rewardRate: draft.rewardRate ? Number(draft.rewardRate) : undefined,
         notes: draft.notes ? draft.notes.trim() : undefined,
@@ -1225,89 +994,17 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 
 function EmptyState({ onAdd }: { onAdd: () => void }) {
   return (
-    <div className="text-center rounded-3xl border-2 border-dashed border-border bg-card py-12 px-6 space-y-4">
-      <div className="size-16 mx-auto bg-indigo-50 text-indigo-600 rounded-3xl flex items-center justify-center shadow-inner">
-        <CreditCardIcon className="size-8" />
-      </div>
-      <div>
-        <h2 className="font-display font-extrabold text-lg text-foreground">Welcome to Card Desk</h2>
-        <p className="text-xs text-muted-foreground leading-relaxed mt-1 max-w-xs mx-auto">
-          Add your credit, debit, forex, RuPay and corporate cards to track spend limits, utilization, and never miss a payment due date.
-        </p>
-      </div>
-      <Button
-        className="rounded-2xl px-6 py-5 font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-lg shadow-indigo-600/25"
-        onClick={onAdd}
-      >
-        <Plus className="size-4 mr-1.5" /> Add Your First Card
-      </Button>
+    <div className="rounded-2xl border border-dashed border-border bg-card px-6 py-10 text-center">
+      <CreditCardIcon className="mx-auto size-7 text-muted-foreground" aria-hidden />
+      <h2 className="mt-3 text-base font-semibold text-foreground" style={{ lineHeight: 1.3 }}>Add your first card</h2>
+      <p className="mx-auto mt-1 max-w-xs text-[13px] leading-relaxed text-muted-foreground">See what is due and when, and how much of your limit is used.</p>
+      <button onClick={onAdd} className="mt-4 rounded-full bg-primary px-5 py-2.5 text-[13px] font-semibold text-primary-foreground active:scale-95 transition-transform">Add a card</button>
     </div>
   );
-}
-
-function dueText(day: number) {
-  const now = new Date();
-  const today = now.getDate();
-  let diff = day - today;
-  if (diff < 0) diff += 30;
-
-  if (diff === 0) return "Due Today";
-  if (diff === 1) return "Due Tomorrow";
-  return `Due in ${diff} days`;
 }
 
 function getOrdinal(n: number) {
   const s = ["th", "st", "nd", "rd"];
   const v = n % 100;
   return s[(v - 20) % 10] || s[v] || s[0];
-}
-
-
-const LEVEL_STYLE: Record<CardDueLevel, { box: string; chip: string }> = {
-  info: { box: "bg-sky-50 border-sky-200 text-sky-950", chip: "bg-sky-100 text-sky-800" },
-  watch: { box: "bg-amber-50 border-amber-200 text-amber-950", chip: "bg-amber-100 text-amber-900" },
-  action: { box: "bg-rose-50 border-rose-200 text-rose-950", chip: "bg-rose-100 text-rose-800" },
-};
-
-/** One plain-language line per card: what is due, why it matters, and the single next step. Shown within 10 days of the due date. */
-function CardDueBanner({ card }: { card: CreditCard }) {
-  const { updateCreditCard } = useStore();
-  const now = new Date();
-  const due = nextDueDate(card.dueDate as number, now);
-  const daysLeft = Math.round((due.getTime() - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) / 86400000);
-  if (daysLeft > 10) return null;
-  const monthKey = cardDueMonthKey(card.dueDate as number, now);
-  if (card.statementPaidFor === monthKey) return null;
-  const fresh = card.statementDueFor === monthKey;
-  const w = cardDueWarning({
-    daysLeft,
-    statementDue: fresh ? card.statementDue : undefined,
-    minDue: fresh ? card.minDue : undefined,
-    cardLabel: `${card.bankName} ••${card.last4Digits}`,
-  });
-  const st = LEVEL_STYLE[w.level];
-  return (
-    <div className={`ls-rise rounded-xl border p-3 space-y-1.5 ${st.box}`} role="status">
-      <div className="flex items-center gap-2">
-        <span className={`text-[10px] font-extrabold uppercase tracking-wide px-1.5 py-0.5 rounded ${st.chip}`}>{w.label}</span>
-        <span className="text-xs font-bold leading-snug">{w.title}</span>
-      </div>
-      <p className="text-[11px] leading-relaxed">{w.body}</p>
-      {w.primaryAction === "Mark paid" && (
-        <button
-          onClick={() => updateCreditCard({ ...card, statementPaidFor: monthKey })}
-          className="text-[11px] font-bold underline underline-offset-2"
-        >
-          Mark paid (hides this reminder; record the payment separately)
-        </button>
-      )}
-    </div>
-  );
-}
-
-/** Next calendar date this due day falls on, counting a bill still within 2 days past due as the current one. */
-function nextDueDate(day: number, now: Date): Date {
-  const d = new Date(now.getFullYear(), now.getMonth(), Math.min(day, 28));
-  if (d.getTime() < new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() - 2 * 86400000) d.setMonth(d.getMonth() + 1);
-  return d;
 }

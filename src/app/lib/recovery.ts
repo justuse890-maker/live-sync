@@ -87,6 +87,8 @@ export const ALL_RECOVERY_COLLECTIONS = [
   "cashPockets",
   "family",
   "accounts",
+  "splitGroups",
+  "splitEntries",
 ] as const;
 
 /**

@@ -24,6 +24,8 @@ import {
   installLifecycleFlush,
   getNativeMirrorData,
   saveDurableSnapshot,
+  clearLegacyCopies,
+  EMPTIED_KEY,
 } from "./durableStore";
 
 const DB_NAME = "livesync-cache";
@@ -229,6 +231,11 @@ export async function saveToCache<T>(collection: string, items: T[], options?: {
   }
 
   mirrorWrite(collection, items, !!options?.force); // native copy that survives app updates
+  if (!collection.startsWith("__")) {
+    // Remember a deliberate empty so the next launch does not refill it from an old copy; forget it once records return.
+    if (options?.force && Array.isArray(items) && items.length === 0) { void setEmptied(collection, true); void clearLegacyCopies(collection); }
+    else if (Array.isArray(items) && items.length > 0) void setEmptied(collection, false);
+  }
   try {
     const db = await openDB();
     const tx = db.transaction(STORE_NAME, "readwrite");
@@ -240,6 +247,22 @@ export async function saveToCache<T>(collection: string, items: T[], options?: {
     });
   } catch (e) {
     console.warn(`Cache write failed for ${collection}:`, e);
+  }
+}
+
+let emptiedCache: Set<string> | null = null;
+async function setEmptied(collection: string, on: boolean): Promise<void> {
+  try {
+    const db = await openDB();
+    if (!emptiedCache) {
+      const raw = await rawGet(db, EMPTIED_KEY);
+      emptiedCache = new Set(Array.isArray(raw) ? raw.map(String) : []);
+    }
+    if (emptiedCache.has(collection) === on) return;
+    if (on) emptiedCache.add(collection); else emptiedCache.delete(collection);
+    await rawPut(db, EMPTIED_KEY, [...emptiedCache]);
+  } catch (e) {
+    console.warn("[localCache] could not update emptied list:", e);
   }
 }
 

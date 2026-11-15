@@ -21,6 +21,12 @@
 import { Capacitor } from "@capacitor/core";
 
 export const PREFIX = "lsv1_"; // mirror key prefix in SharedPreferences
+/**
+ * IndexedDB key listing collections the person emptied on purpose (deleted their last record).
+ * Reconcile normally refills any empty collection from older copies; it must not undo a real delete.
+ * A collection leaves this list as soon as it holds records again (localCache.saveToCache).
+ */
+export const EMPTIED_KEY = "__emptied__";
 const SKIP = (key: string) =>
   key.startsWith("__doc_blob__") || // large files: IndexedDB only
   key === "__auth_session__"; // Supabase already persists its own session natively
@@ -57,6 +63,8 @@ export function safeExtractData(val: any): any {
 
 // ── Debounced writes: many quick saves to one collection → one native write ──
 const pending = new Map<string, unknown>();
+/** Keys whose pending write is a deliberate empty (a real delete), so an app-pause flush still applies it. */
+const forcedEmpty = new Set<string>();
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
 /**
@@ -99,11 +107,14 @@ export async function getNativeMirrorData<T = any>(key: string): Promise<T[] | n
   return null;
 }
 
-async function flushKey(key: string, force = false) {
+async function flushKey(key: string, forceArg = false) {
   timers.delete(key);
   if (!pending.has(key)) return;
   const value = pending.get(key);
   pending.delete(key);
+  const force = forceArg || forcedEmpty.has(key);
+  forcedEmpty.delete(key);
+  if (force && Array.isArray(value) && value.length === 0) await clearLegacyCopies(key);
 
   // CRITICAL PROTECTION: Never overwrite existing populated native storage with an empty array.
   if (Array.isArray(value) && value.length === 0 && !force) {
@@ -140,10 +151,26 @@ export function mirrorWrite(key: string, value: unknown, force = false) {
     }
   }
 
+  if (force && Array.isArray(value) && value.length === 0) forcedEmpty.add(key);
+  else forcedEmpty.delete(key);
   pending.set(key, value);
   const t = timers.get(key);
   if (t) clearTimeout(t);
   timers.set(key, setTimeout(() => void flushKey(key, force), 600));
+}
+
+/** Remove older-format copies of a collection (bare, livesync_, ls_ keys) so they can't refill it after a delete. */
+export async function clearLegacyCopies(key: string) {
+  const legacy = [key, `livesync_${key}`, `ls_${key}`];
+  if (typeof localStorage !== "undefined") {
+    try { for (const k of legacy) localStorage.removeItem(k); } catch {}
+  }
+  if (isNative()) {
+    try {
+      const { Preferences } = await prefs();
+      for (const k of legacy) await Preferences.remove({ key: k });
+    } catch {}
+  }
 }
 
 /** Write everything still pending right now (app going to background). */
@@ -262,7 +289,10 @@ export async function reconcile(
   }
 
   // 3. For each candidate collection, restore into IndexedDB if IndexedDB is missing or has fewer records
+  const emptiedRaw = await readIdb(EMPTIED_KEY).catch(() => null);
+  const emptied = new Set(Array.isArray(emptiedRaw) ? emptiedRaw.map(String) : []);
   for (const [col, bestData] of candidates.entries()) {
+    if (emptied.has(col)) continue; // the person deleted the last record; don't bring it back
     try {
       const current = await readIdb(col);
       const currentLen = Array.isArray(current) ? current.length : 0;

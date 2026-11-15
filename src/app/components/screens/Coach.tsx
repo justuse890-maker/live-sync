@@ -19,7 +19,7 @@ const HELLO = "Hi, I'm Chiku. Ask me about your money — what happened last mon
  *  • Anything it can calculate (recaps, category totals, "can I afford") is answered on the phone — no AI, no network.
  *  • Open-ended questions go to the user's own AI provider, only if they connected one.
  */
-export function Coach() {
+export function Coach({ onBack }: { onBack?: () => void }) {
   const store = useStore();
   const { transactions } = store;
   const navigate = useNavigate();
@@ -86,6 +86,8 @@ export function Coach() {
       <Header
         title="Ask Chiku"
         subtitle="Your money sparrow"
+        showBack={!!onBack}
+        onBack={onBack}
         right={
           <button onClick={() => navigate("/ai-settings")} className="size-9 rounded-full hover:bg-muted flex items-center justify-center transition text-muted-foreground" title="AI settings" aria-label="AI settings">
             <Settings2 className="size-4" />

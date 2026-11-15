@@ -5,14 +5,17 @@ import { Loader2, WifiOff, RefreshCw } from "lucide-react";
 import { BottomNav } from "./components/BottomNav";
 import { QuickAdd } from "./components/QuickAdd";
 import { InAppBanner } from "./components/InAppBanner";
-import { ScreenId } from "./components/types";
+import { ScreenId, SCREEN_IDS, TAB_SCREENS } from "./components/types";
 import { Dashboard } from "./components/screens/Dashboard";
+import { Home } from "./components/screens/Home";
+import { MoneyCheck } from "./components/screens/MoneyCheck";
 import { Transactions } from "./components/screens/Transactions";
-import { Goals } from "./components/screens/Goals";
 import { BucketsList } from "./components/screens/BucketsList";
 import { BucketDetail } from "./components/screens/BucketDetail";
 import { Coach } from "./components/screens/Coach";
-import { Profile } from "./components/screens/Profile";
+import { More } from "./components/screens/More";
+import { Split } from "./components/screens/Split";
+import { SplitGroup } from "./components/screens/SplitGroup";
 import { Health } from "./components/screens/Health";
 import { Subscriptions } from "./components/screens/Subscriptions";
 import { Budgets } from "./components/screens/Budgets";
@@ -48,7 +51,6 @@ import { Landing } from "./components/screens/Landing";
 import { StoreProvider, useStore } from "./store";
 import { EntitlementsProvider } from "./lib/useEntitlements";
 import { api } from "./lib/api";
-import { SIPTracker } from "./components/screens/SIPTracker";
 import { ChitFunds } from "./components/screens/ChitFunds";
 import { CALens } from "./components/screens/CALens";
 import { AiSettings } from "./components/screens/AiSettings";
@@ -83,7 +85,7 @@ import { drainOfflineQueue } from "./store";
 import { PromoCelebration, usePromoCelebration } from "./components/PromoCelebration";
 import { useEntitlements } from "./lib/useEntitlements";
 
-const tabRoots: ScreenId[] = ["dashboard", "transactions", "buckets", "coach", "profile"];
+const tabRoots = TAB_SCREENS;
 
 /** Global offline banner — shown when device has no connectivity */
 function OfflineBanner() {
@@ -385,9 +387,9 @@ function AuthedShell() {
   const screen = normalizeScreen(routeScreen);
   const go = (id: ScreenId) => navigate(screenPath(id));
   const back = () => navigate(-1);
-  const fallbackBack = () => navigate(screenPath("profile"));
   const isTab = tabRoots.includes(screen);
-  const activeTab = screen === "goals" ? "buckets" : isTab ? screen : "dashboard";
+  // Sub-screens light up no tab: highlighting Home there told people they were somewhere they were not.
+  const activeTab = screen;
 
   // Text shared into LiveSync from another app (a bank alert) opens the review screen. Nothing is saved without a tap.
   useEffect(() => listenForShares(() => navigate(screenPath("paste"))), []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -436,7 +438,7 @@ function AuthedShell() {
     return <Onboarding onDone={() => setOnboarded(true)} />;
   }
 
-  const onBack = screen === "profile" ? fallbackBack : back;
+  const onBack = back;
 
   return (
     <>
@@ -453,14 +455,18 @@ function AuthedShell() {
 
       {/* Direction-aware page transition: tabs fade up, drilling in slides from the right, back slides from the left. */}
       <div key={`${screen}/${id ?? ""}`} className={`page-transition ${isTab ? "pt-fade" : navType === "POP" ? "pt-back" : "pt-forward"}`}>
-      {screen === "dashboard" && <Dashboard go={go} onAdd={openQuickAdd} />}
+      {screen === "dashboard" && <Home go={go} onAdd={openQuickAdd} />}
+      {screen === "overview" && <Dashboard go={go} onAdd={openQuickAdd} onBack={onBack} />}
+      {screen === "money-check" && <MoneyCheck onBack={onBack} go={go} />}
       {screen === "household" && <Household onBack={onBack} go={go} />}
       {screen === "transactions" && <Transactions />}
-      {screen === "goals" && <Goals />}
+      {screen === "goals" && <BucketsList onBack={onBack} />}
       {screen === "buckets" && !id && <BucketsList onBack={onBack} />}
       {screen === "buckets" && id && <BucketDetail onBack={() => navigate("/buckets")} />}
-      {screen === "coach" && <Coach />}
-      {screen === "profile" && <Profile go={go} />}
+      {screen === "coach" && <Coach onBack={onBack} />}
+      {screen === "profile" && <More go={go} onBack={onBack} />}
+      {screen === "split" && !id && <Split />}
+      {screen === "split" && id && <SplitGroup />}
       {screen === "health" && <Health onBack={onBack} />}
       {screen === "subscriptions" && <Subscriptions onBack={onBack} />}
       {screen === "budgets" && <Budgets onBack={onBack} />}
@@ -489,7 +495,7 @@ function AuthedShell() {
       {screen === "import" && <ImportTransactions onBack={onBack} onUpgrade={() => go("pricing")} />}
       {screen === "pricing" && <Pricing onBack={onBack} />}
       {screen === "feedback" && <Feedback onBack={onBack} />}
-      {screen === "sip" && <SIPTracker onBack={onBack} />}
+      {screen === "sip" && <Investments onBack={onBack} focus="sip" />}
       {screen === "chits" && <ChitFunds onBack={onBack} />}
       {screen === "calens" && <CALens onBack={onBack} go={go} />}
       {screen === "ai-settings" && <AiSettings onBack={onBack} />}
@@ -514,7 +520,7 @@ function AuthedShell() {
       {screen === "figma" && <FigmaFrameDemo />}
       </div>
 
-      {routeScreen === "figma" ? null : <BottomNav active={activeTab} onChange={go} onAdd={openQuickAdd} hideFab={screen === "notes"} />}
+      {routeScreen === "figma" ? null : <BottomNav active={activeTab} onChange={go} onAdd={openQuickAdd} hideAdd={screen === "notes"} />}
       <QuickAdd open={addOpen} onClose={closeQuickAdd} />
       <ReminderOffer />
       <FeedbackLayer />
@@ -522,70 +528,9 @@ function AuthedShell() {
   );
 }
 
-const screenIds: ScreenId[] = [
-  "dashboard",
-  "household",
-  "transactions",
-  "goals",
-  "buckets",
-  "coach",
-  "profile",
-  "budgets",
-  "subscriptions",
-  "health",
-  "emergency",
-  "reports",
-  "review",
-  "loans",
-  "categories",
-  "accounts",
-  "documents",
-  "tax",
-  "security",
-  "privacy",
-  "networth",
-  "timeline",
-  "calendar",
-  "notifications",
-  "family",
-  "staff",
-  "society",
-  "reminders",
-  "cash",
-  "leakage",
-  "inflation",
-  "fire",
-  "simulator",
-  "import",
-  "pricing",
-  "feedback",
-  "sip",
-  "chits",
-  "calens",
-  "ai-settings",
-  "paste",
-  "insurance",
-  "investments",
-  "gold",
-  "property",
-  "creditscore",
-  "cards",
-  "fraud",
-  "itr-filing",
-  "privacy-policy",
-  "terms",
-  "contact",
-  "data-safety",
-  "cloud-backup",
-  "spending-patterns",
-  "money-flow",
-  "language-settings",
-  "notes",
-  "figma",
-];
 
 function isScreenId(value: string): value is ScreenId {
-  return screenIds.includes(value as ScreenId);
+  return (SCREEN_IDS as readonly string[]).includes(value);
 }
 
 function normalizeScreen(value?: string): ScreenId {

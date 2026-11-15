@@ -12,6 +12,8 @@
  * The Dashboard, Financial Health, Net Worth and Budget screens all call this,
  * so the same figure is always identical everywhere.
  */
+import { cardDueMonthKey, isCreditCardType } from "./obligations";
+import { summarizeChit, type Chit } from "./chit";
 import { getMonthKey, shiftMonth, formatMonthName, getCurrentMonthKey } from "./dateUtils";
 import type { Asset, Liability } from "./intelligence";
 import { ASSET_LABELS, LIABILITY_LABELS } from "./intelligence";
@@ -36,10 +38,16 @@ export type SnapshotInput = {
   structuredLoans: Array<{ id: string; lenderName: string; loanType: string; outstandingPrincipal: number; emiAmount: number; closed?: boolean }>;
   loans: Array<{ id: string; person: string; amount: number; direction: string; settled?: boolean }>;
   budgets: Array<{ id: string; category: string; limit: number; color?: string; month?: string }>;
-  buckets: Array<{ id: string; name: string; targetAmount: number; savedAmount: number; status: string; iconOrColor?: string; targetDate?: string }>;
+  buckets: Array<{ id: string; name: string; targetAmount: number; savedAmount: number; status: string; iconOrColor?: string; targetDate?: string; kind?: string }>;
   goals: Array<{ id: string; name: string; target: number; current: number; deadline?: string; icon?: string }>;
   sips: Array<{ amount: number; frequency?: string }>;
   insurance: Array<{ coverageAmount: number; type: string }>;
+  /** Optional: each saving towards a goal, with where the money is kept (so it is not counted twice). */
+  bucketContributions?: Array<{ bucketId: string; amount: number; keptIn?: { kind: string; assetId?: string } }>;
+  /** Optional: cards, for an unpaid statement amount. */
+  creditCards?: Array<{ id: string; bankName: string; cardName: string; last4Digits: string; cardType?: string; dueDate?: number; statementDue?: number; statementDueFor?: string; statementPaidFor?: string }>;
+  /** Optional: chit funds. */
+  chits?: Chit[];
 };
 
 export type Line = { label: string; detail?: string; value: number };
@@ -68,7 +76,30 @@ function flowFor(tx: SnapshotInput["transactions"], key: string): MonthFlow {
   return { key, label: formatMonthName(key, "short").split(" ")[0], income, expense, net: income - expense, txCount };
 }
 
-export function computeSnapshot(s: SnapshotInput, month: string) {
+/** What a holding is worth: the current value entered (even ₹0), or what was put in when no value was entered. */
+const holdingWorth = (i: { currentValue?: unknown; investedAmount?: unknown }) =>
+  i.currentValue === undefined || i.currentValue === null || i.currentValue === "" ? num(i.investedAmount) : num(i.currentValue);
+
+/** Goal buckets hold money set aside. Need / Want / Chit / Gold buckets from Salary split are spending plans. */
+const isSavingsBucket = (b: { kind?: string }) => !b.kind || b.kind === "goal";
+
+/** Per goal: savings kept outside listed accounts (cash, unlisted bank, elsewhere) and the reachable part (cash, bank). */
+function goalSavingsByPlace(s: SnapshotInput): Map<string, { outside: number; reachable: number }> {
+  const listed = new Set(s.assets.map((a) => a.id));
+  const out = new Map<string, { outside: number; reachable: number }>();
+  for (const c of s.bucketContributions ?? []) {
+    const k = c.keptIn?.kind;
+    if (!k || (k === "asset" && (!c.keptIn?.assetId || listed.has(c.keptIn.assetId)))) continue;
+    const row = out.get(c.bucketId) ?? { outside: 0, reachable: 0 };
+    const v = num(c.amount);
+    row.outside += v;
+    if (k === "cash" || k === "bank") row.reachable += v;
+    out.set(c.bucketId, row);
+  }
+  return out;
+}
+
+export function computeSnapshot(s: SnapshotInput, month: string, now: Date = new Date()) {
   const tx = s.transactions;
   const current = flowFor(tx, month);
   const prev = flowFor(tx, shiftMonth(month, -1));
@@ -88,15 +119,16 @@ export function computeSnapshot(s: SnapshotInput, month: string) {
   const assetLines: Line[] = [];
   const assetNames = new Set<string>();
   for (const a of s.assets) {
+    // Every listed name, even at ₹0, so a holding mirrored here is never counted again from its own screen.
+    assetNames.add(norm(a.name));
     const v = num(a.value);
     if (v <= 0) continue;
-    assetNames.add(norm(a.name));
     assetLines.push({ label: a.name || ASSET_LABELS[a.kind] || "Asset", detail: ASSET_LABELS[a.kind] || a.kind, value: v });
   }
   // Holdings entered on their own screens that are not mirrored as an asset yet
   for (const i of s.investments) {
     if (assetNames.has(norm(i.name))) continue;
-    const v = num(i.currentValue) || num(i.investedAmount);
+    const v = holdingWorth(i);
     if (v > 0) assetLines.push({ label: i.name, detail: "Investment", value: v });
   }
   for (const g of s.gold) {
@@ -108,6 +140,32 @@ export function computeSnapshot(s: SnapshotInput, month: string) {
     if (assetNames.has(norm(p.name))) continue;
     const v = num(p.currentValuation) || num(p.purchasePrice);
     if (v > 0) assetLines.push({ label: p.name, detail: "Property", value: v });
+  }
+
+  // Money put aside for goals. Only savings with a recorded place outside the accounts listed above are
+  // added: savings kept in a listed account are already that account's balance, and savings with no
+  // recorded place could be anywhere, so counting them risks counting the same rupees twice.
+  // Need / Want / Chit buckets (Salary split) are spending plans, not money set aside, so they never count.
+  const goalKept = goalSavingsByPlace(s);
+  for (const b of s.buckets) {
+    if (b.status === "archived" || !isSavingsBucket(b)) continue;
+    const v = Math.min(num(b.savedAmount), goalKept.get(b.id)?.outside ?? 0);
+    if (v > 0) assetLines.push({ label: `Saved for ${b.name}`, detail: "Savings goal", value: v });
+  }
+  // Money other people owe you.
+  for (const l of s.loans) {
+    if (l.settled || l.direction !== "lent") continue;
+    const v = num(l.amount);
+    if (v > 0) assetLines.push({ label: `Lent to ${l.person}`, detail: "Money owed to you", value: v });
+  }
+  // A chit you are still paying into is savings; once you have taken the pot, the instalments left are a debt.
+  const chitLiabs: Line[] = [];
+  for (const c of s.chits ?? []) {
+    if (c.closed) continue;
+    const cs = summarizeChit({ ...c, entries: c.entries || [] });
+    // Paying in, or finished with no pot recorded: what you put in is still yours to receive.
+    if ((cs.status === "saving" || (cs.status === "done" && !c.won)) && cs.paidTotal > 0) assetLines.push({ label: `${c.name} (paid in)`, detail: "Chit fund", value: cs.paidTotal });
+    if (cs.status === "won" && cs.nominalLeft > 0) chitLiabs.push({ label: `${c.name} (instalments left)`, detail: "Chit fund", value: cs.nominalLeft });
   }
 
   const liabLines: Line[] = [];
@@ -128,6 +186,16 @@ export function computeSnapshot(s: SnapshotInput, month: string) {
     const v = num(l.amount);
     if (v > 0) liabLines.push({ label: `Borrowed from ${l.person}`, detail: "Personal loan", value: v });
   }
+  // A card statement you have entered and not yet paid.
+  // Skipped when card dues are already entered by hand as a credit-card liability, to avoid counting them twice.
+  const cardDuesEntered = s.liabilities.some((l) => l.kind === "credit_card" && num(l.outstanding) > 0);
+  for (const c of cardDuesEntered ? [] : s.creditCards ?? []) {
+    if (!c.dueDate || !isCreditCardType(c.cardType)) continue;
+    const key = cardDueMonthKey(c.dueDate, now, c.statementPaidFor);
+    const v = num(c.statementDue);
+    if (v > 0 && c.statementDueFor === key && c.statementPaidFor !== key) liabLines.push({ label: `${c.cardName?.trim() || `${c.bankName} ••${c.last4Digits}`} card bill`, detail: "Credit card", value: v });
+  }
+  liabLines.push(...chitLiabs);
   const totalAssets = assetLines.reduce((a, l) => a + l.value, 0);
   const totalLiab = liabLines.reduce((a, l) => a + l.value, 0);
   const netWorthHasData = assetLines.length > 0 || liabLines.length > 0;
@@ -139,9 +207,15 @@ export function computeSnapshot(s: SnapshotInput, month: string) {
     .filter((l) => l.value > 0);
   for (const i of s.investments) {
     if (i.type === "fixed_deposit" && !assetNames.has(norm(i.name))) {
-      const v = num(i.currentValue) || num(i.investedAmount);
+      const v = holdingWorth(i);
       if (v > 0) liquidLines.push({ label: i.name, detail: "Fixed Deposit", value: v });
     }
+  }
+  // Goal savings kept in cash or a bank account not listed above can be reached quickly too.
+  for (const b of s.buckets) {
+    if (b.status === "archived" || !isSavingsBucket(b)) continue;
+    const v = Math.min(num(b.savedAmount), goalKept.get(b.id)?.reachable ?? 0);
+    if (v > 0) liquidLines.push({ label: `Saved for ${b.name}`, detail: "Savings goal", value: v });
   }
   const liquid = liquidLines.reduce((a, l) => a + l.value, 0);
   const runwayMonths = liquid > 0 && avgMonthlyExpense ? liquid / avgMonthlyExpense : null;
@@ -212,7 +286,10 @@ export function computeSnapshot(s: SnapshotInput, month: string) {
   }
 
   // 3. Debt load (EMI-to-income)
-  const totalEmi = s.structuredLoans.filter((l) => !l.closed).reduce((a, l) => a + num(l.emiAmount), 0) + s.liabilities.reduce((a, l) => a + num(l.emi), 0);
+  // A loan entered both under Loans and under Net worth (same name) has its EMI counted once.
+  const loanNames = new Set(s.structuredLoans.filter((l) => !l.closed).map((l) => norm(l.lenderName)));
+  const totalEmi = s.structuredLoans.filter((l) => !l.closed).reduce((a, l) => a + num(l.emiAmount), 0)
+    + s.liabilities.filter((l) => !loanNames.has(norm(l.name))).reduce((a, l) => a + num(l.emi), 0);
   const hasDebt = liabLines.length > 0;
   if (hasDebt && incomeBase) {
     const dti = (totalEmi / incomeBase) * 100;
@@ -300,6 +377,7 @@ export function computeSnapshot(s: SnapshotInput, month: string) {
     netWorth: { hasData: netWorthHasData, totalAssets, totalLiab, value: totalAssets - totalLiab, assetLines, liabLines },
     liquid: { total: liquid, lines: liquidLines },
     runwayMonths,
+    totalEmi,
     budget: { rows: budgetRows, limit: budgetLimit, spent: budgetSpent, daysLeft },
     goals: goalRows,
     pillars,

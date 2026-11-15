@@ -1,3 +1,5 @@
+import { matchingBucket } from "../../lib/goalMove";
+import { notify } from "../../lib/notify";
 import { useState, useMemo } from "react";
 import { SavingsAdvisor } from "../SavingsAdvisor";
 import { SavingsPlan, VEHICLES } from "../../lib/savingsAdvisor";
@@ -35,7 +37,30 @@ import { SalarySplitSheet } from "../SalarySplit";
 import { BUCKET_KINDS, BucketKind } from "../../lib/salarySplit";
 
 export function BucketsList({ onBack }: { onBack?: () => void }) {
-  const { buckets, addBucket, removeBucket, archiveBucket, bucketContributions, addBucketContribution } = useStore();
+  const { buckets, addBucket, removeBucket, archiveBucket, bucketContributions, addBucketContribution, goals, removeGoal, updateBucket } = useStore();
+  const [movingGoal, setMovingGoal] = useState<string | null>(null);
+
+  // Goals made on the older Goals screen. Moving one merges it into a matching goal if there is one (the store
+  // keeps only one goal per name and target), and the old copy is removed only after its savings are stored.
+  const moveOldGoal = async (g: { id: string; name: string; target: number; current: number; deadline?: string }) => {
+    if (movingGoal) return;
+    setMovingGoal(g.id);
+    try {
+      let target = matchingBucket(buckets, { name: g.name, target: Number(g.target) || 0 });
+      if (target && target.status === "archived") await updateBucket({ ...target, status: "active" });
+      if (!target) target = await addBucket({ name: g.name, targetAmount: Number(g.target) || 0, targetDate: g.deadline || undefined, iconOrColor: "PiggyBank:#1E40AF", kind: "goal" } as any);
+      if (!target) { notify.error("Could not move this goal", "Nothing was changed. Try again."); return; }
+      if (Number(g.current) > 0) {
+        const saved = await addBucketContribution(target.id, Number(g.current), "Moved from an older goal");
+        if (!saved) { notify.error("Could not move this goal", "Nothing was removed. Try again."); return; }
+      }
+      await removeGoal(g.id);
+      notify.success("Goal moved", g.name);
+    } finally {
+      setMovingGoal(null);
+    }
+  };
+
   const navigate = useNavigate();
   const [addOpen, setAddOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -179,7 +204,7 @@ export function BucketsList({ onBack }: { onBack?: () => void }) {
 
   return (
     <>
-      <Header title="Goal Buckets" subtitle={`${activeBuckets.length} active`} showBack={!!onBack} onBack={onBack} />
+      <Header title="Goals" subtitle={`${activeBuckets.length} active`} showBack={!!onBack} onBack={onBack} />
       <Screen>
         <div className="px-5 pt-4 space-y-4 pb-24">
           
@@ -234,13 +259,28 @@ export function BucketsList({ onBack }: { onBack?: () => void }) {
             </button>
           )}
 
+          {goals.length > 0 && (
+            <div className="rounded-2xl border border-border bg-card p-4 space-y-3">
+              <div>
+                <div className="text-sm font-semibold text-foreground">Older goals</div>
+                <p className="text-xs leading-relaxed text-muted-foreground">These were made on the earlier Goals screen. Move them here to keep everything in one list. Nothing is lost.</p>
+              </div>
+              {goals.map((g) => (
+                <div key={g.id} className="flex items-center justify-between gap-3 text-sm">
+                  <span className="min-w-0"><span className="block truncate font-semibold text-foreground">{g.name}</span><span className="block text-xs text-muted-foreground">{inr(Number(g.current) || 0)} of {inr(Number(g.target) || 0)}</span></span>
+                  <button onClick={() => void moveOldGoal(g)} disabled={movingGoal !== null} className="shrink-0 rounded-full bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground disabled:opacity-60">{movingGoal === g.id ? "Moving…" : "Move here"}</button>
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* Trigger Create Bucket */}
           <button
             onClick={() => setAddOpen(true)}
             className="w-full rounded-2xl border-2 border-dashed border-border hover:border-primary/50 text-muted-foreground hover:text-primary py-3.5 flex items-center justify-center gap-2 transition bg-card hover:bg-primary/5 active:scale-[0.99]"
           >
             <Plus className="size-4" />
-            <span className="text-sm font-bold">Create a new goal bucket</span>
+            <span className="text-sm font-bold">Create a new goal</span>
           </button>
 
           {/* Buckets List */}

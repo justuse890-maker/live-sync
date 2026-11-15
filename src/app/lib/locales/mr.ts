@@ -15,6 +15,9 @@ export const mr: TranslationKeys = {
   "nav.buckets": "ध्येये",
   "nav.coach": "सल्लागार",
   "nav.profile": "प्रोफाइल",
+  "nav.cards": "कार्ड",
+  "nav.more": "आणखी",
+  "nav.split": "वाटणी",
 
   // ─── डॅशबोर्ड ───────────────────────────────────────────────────────
   "dashboard.goodMorning": "सुप्रभात, {{name}}",
@@ -81,7 +84,7 @@ export const mr: TranslationKeys = {
   "dashboard.addTransaction": "व्यवहार जोडा",
 
   // ─── प्रोफाइल ─────────────────────────────────────────────────────────
-  "profile.title": "प्रोफाइल",
+  "profile.title": "आणखी",
   "profile.manage": "व्यवस्थापन",
   "profile.netWorth": "एकूण संपत्ती",
   "profile.score": "गुण",
@@ -94,7 +97,7 @@ export const mr: TranslationKeys = {
   "profile.legal": "कायदेशीर",
   "profile.signOut": "साइन आउट",
   "profile.signOutConfirm": "LiveSync मधून साइन आउट करायचे?",
-  "profile.dataSafe": "तुमचा डेटा क्लाउडमध्ये सुरक्षित राहील.",
+  "profile.dataSafe": "तुमचा डेटा याच फोनवर राहतो.",
   "profile.cancel": "रद्द करा",
   "profile.netWorthCenter": "एकूण संपत्ती केंद्र",
   "profile.financialTimeline": "आर्थिक टाइमलाइन",

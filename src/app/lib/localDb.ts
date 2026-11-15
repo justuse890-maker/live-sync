@@ -71,7 +71,10 @@ export async function localRemove(col: string, id: string): Promise<void> {
   const key = localKey(col);
   await withLock(key, async () => {
     const items = ((await loadFromCache<any>(key)) ?? []) as any[];
-    await saveToCache(key, items.filter((x) => x && x.id !== id));
+    const left = items.filter((x) => x && x.id !== id);
+    // Removing the last record leaves an empty list. The cache refuses empty writes to guard against
+    // accidental wipes, so without `force` the record the person just deleted would come back.
+    await saveToCache(key, left, left.length === 0 && items.length > 0 ? { force: true } : undefined);
   });
 }
 
@@ -106,7 +109,11 @@ export const ALL_COLLECTIONS = [
   "structuredLoans", "creditCards", "householdStaff", "societyNotices", "reminders",
   "settings", "accounts", "family", "cashLedger", "cashPockets", "documents",
   "notes", "inbox", "chits",
+  "splitGroups", "splitEntries",
 ] as const;
+
+/** Collections that only ever existed on the device: older app versions never stored a server copy of these. */
+export const DEVICE_ONLY_COLLECTIONS: readonly string[] = ["notes", "inbox", "splitGroups", "splitEntries"];
 
 /**
  * Erase every piece of user data on this device (all collections, stored

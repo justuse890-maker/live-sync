@@ -9,7 +9,7 @@ const COMPANY = "LiveSync Technologies";
 export function ContactUs({ onBack }: { onBack: () => void }) {
   return (
     <>
-      <Header title="Contact Us" subtitle="We're here to help" showBack onBack={onBack} />
+      <Header title="Contact Us" subtitle="We're here to help" showBack onBack={onBack} right={<div className="size-8" />} />
       <Screen>
         <div className="px-5 pt-4 pb-8 space-y-4">
           {/* Hero */}

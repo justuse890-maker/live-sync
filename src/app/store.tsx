@@ -1,3 +1,5 @@
+import type { KeptIn } from "./lib/keptIn";
+import type { Chit } from "./lib/chit";
 import { normKey } from "./lib/safeText";
 import { createContext, ReactNode, useContext, useEffect, useState, useCallback, useRef, useMemo } from "react";
 import { clearAiConfig } from "./lib/aiClient";
@@ -218,6 +220,10 @@ export type InsurancePolicy = {
   insurer: string;
   membersCovered: string[];
   notes?: string;
+  /** How often the premium is paid. Absent on older policies, which are treated as yearly. */
+  premiumFrequency?: "monthly" | "quarterly" | "half_yearly" | "yearly";
+  /** "YYYY-MM-DD" of the latest premium marked paid, so its reminder stops. */
+  lastPaidFor?: string;
 };
 
 export type Investment = {
@@ -309,6 +315,8 @@ export type BucketContribution = {
   userId?: string;
   amount: number;
   sourceAccountId?: string;
+  /** Where this money sits (an account you listed, cash, another bank). LiveSync only records it. */
+  keptIn?: KeptIn;
   note?: string;
   date: string;
   linkedTransactionId?: string;
@@ -451,6 +459,9 @@ type StoreCtx = {
   removeNote: (id: string) => Promise<void>;
   /** Mark a bill note as paid: logs the expense and rolls to the next due date. */
   payBill: (id: string, opts?: { amount?: number; logExpense?: boolean }) => Promise<void>;
+  /** Chit funds, read-only here (the Chit funds screen saves them) so net worth can include them. */
+  chits: Chit[];
+  reloadChits: () => Promise<void>;
   notificationSound: string;
   setNotificationSound: (s: string) => void;
   selectedMonth: string;
@@ -488,6 +499,8 @@ type StoreCtx = {
   removeSip: (id: string) => Promise<void>;
   addInsurance: (i: Omit<InsurancePolicy, "id">) => Promise<void>;
   removeInsurance: (id: string) => Promise<void>;
+  /** Resolves true once saved on the device. */
+  updateInsurance: (i: InsurancePolicy) => Promise<boolean>;
   addInvestment: (inv: Omit<Investment, "id">) => Promise<void>;
   updateInvestment: (inv: Investment) => Promise<void>;
   removeInvestment: (id: string) => Promise<void>;
@@ -506,7 +519,8 @@ type StoreCtx = {
   updateBucket: (b: Bucket) => Promise<void>;
   archiveBucket: (id: string) => Promise<void>;
   removeBucket: (id: string) => Promise<void>;
-  addBucketContribution: (bucketId: string, amount: number, note?: string, sourceAccountId?: string) => Promise<void>;
+  /** Resolves true once the saving is stored on the device; false if the goal was not found or the write failed. */
+  addBucketContribution: (bucketId: string, amount: number, note?: string, sourceAccountId?: string, keptIn?: KeptIn) => Promise<boolean>;
   addBudget: (b: Omit<Budget, "id">) => Promise<void>;
   updateBudget: (b: Budget) => Promise<void>;
   removeBudget: (id: string) => Promise<void>;
@@ -553,6 +567,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [societyNotices, setSocietyNotices] = useState<SocietyNotice[]>([]);
   const [householdReminders, setHouseholdReminders] = useState<HouseholdReminder[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
+  const [chits, setChits] = useState<Chit[]>([]);
+  const reloadChits = useCallback(async () => {
+    try { setChits(((await api.list<Chit>("chits")) || []).filter((c) => c && c.id).map((c) => ({ ...c, entries: c.entries || [] }))); }
+    catch (e) { console.error("Could not load chit funds:", e); }
+  }, []);
+  useEffect(() => { void reloadChits(); }, [reloadChits]);
   const [notificationSound, setNotificationSoundState] = useState<string>("chime"); // our own original chime; "default" means the phone's system sound
 
   const refresh = useCallback(async () => {
@@ -1206,6 +1226,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       console.error("Add insurance failed:", e);
     }
   };
+  const updateInsurance = async (i: InsurancePolicy) => {
+    try {
+      const updated = await api.create<InsurancePolicy>("insurance", i);
+      setInsurance((prev) => prev.map((x) => (x.id === i.id ? updated : x)));
+      return true;
+    } catch (e) {
+      console.error("Update insurance failed:", e);
+      return false;
+    }
+  };
   const removeInsurance = async (id: string) => {
     try {
       const target = insurance.find((x) => x.id === id);
@@ -1479,13 +1509,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const addBucketContribution = useCallback(async (bucketId: string, amount: number, note?: string, sourceAccountId?: string) => {
+  const addBucketContribution = useCallback(async (bucketId: string, amount: number, note?: string, sourceAccountId?: string, keptIn?: KeptIn) => {
     const userId = await api.getCurrentUserId();
     const targetBucket = await new Promise<Bucket | undefined>((res) => {
       // Read current bucket from state without triggering re-render
       setBuckets((prev) => { res(prev.find((b) => b.id === bucketId)); return prev; });
     });
-    if (!targetBucket) return;
+    if (!targetBucket) return false;
     const cleanBucket = await sanitizeBucket(targetBucket, userId);
     const currentSaved = Number(cleanBucket.savedAmount) || 0;
     const newSavedAmount = currentSaved + amount;
@@ -1499,7 +1529,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const localContribId = crypto.randomUUID();
     const newContrib: BucketContribution = {
       id: localContribId, bucketId, amount,
-      note: note || "", sourceAccountId: sourceAccountId || undefined,
+      note: note || "", sourceAccountId: sourceAccountId || undefined, keptIn,
       date: now, createdAt: now,
     };
 
@@ -1528,6 +1558,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setBuckets((prev) => dedupeList(prev.map((x) => x.id === bucketId ? savedBucket : x), bucketKey));
       } catch (e) {
         console.error("addBucketContribution sync failed:", e);
+        return false;
       }
     } else {
       await enqueueOp({ collection: "bucketContributions", method: "create",
@@ -1535,6 +1566,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       await enqueueOp({ collection: "buckets", method: "create",
         payload: updatedBucket as any, localId: bucketId });
     }
+    return true;
   }, []);
 
 
@@ -1771,6 +1803,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       sips, insurance, investments, gold, properties, creditScore, fraudAlerts,
       householdStaff, societyNotices, householdReminders,
       notes, upsertNote, removeNote, payBill,
+      chits, reloadChits,
       notificationSound, setNotificationSound,
       selectedMonth, setSelectedMonth, deleteAllData,
       addTransaction, addTransfer, linkTransfer, unlinkTransfer, transferSuggestions, updateTransaction, deleteTransaction, addLoan, settleLoan, removeLoan,
@@ -1778,7 +1811,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       addCreditCard, updateCreditCard, removeCreditCard,
       addCategory, removeCategory,
       upsertAsset, removeAsset, upsertLiability, removeLiability, upsertLifeEvent, removeLifeEvent,
-      addSip, removeSip, addInsurance, removeInsurance, addInvestment, updateInvestment, removeInvestment,
+      addSip, removeSip, addInsurance, removeInsurance, updateInsurance, addInvestment, updateInvestment, removeInvestment,
       addGold, removeGold, addProperty, updateProperty, removeProperty, addCreditScore, addFraudAlert, resolveFraudAlert,
       addGoal, updateGoal, removeGoal, addBucket, updateBucket, archiveBucket, removeBucket, addBucketContribution, addBudget, updateBudget, removeBudget, addSubscription, removeSubscription,
       addHouseholdStaff, removeHouseholdStaff,

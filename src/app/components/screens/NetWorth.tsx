@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Plus, Trash2, X, TrendingUp, TrendingDown, Wallet, Loader2 } from "lucide-react";
+import { Plus, Trash2, X, Loader2, ChevronDown } from "lucide-react";
 import { Header, Screen } from "../Shell";
 import { useStore } from "../../store";
 import { inr } from "../types";
@@ -7,89 +7,138 @@ import { Asset, Liability, ASSET_LABELS, LIABILITY_LABELS, DEFAULT_RETURN } from
 import { computeSnapshot } from "../../lib/snapshot";
 import { getCurrentMonthKey } from "../../lib/dateUtils";
 
+const STALE_DAYS = 90;
+function ageText(updatedAt?: string): { text: string; stale: boolean } | null {
+  if (!updatedAt) return null;
+  const days = Math.floor((Date.now() - new Date(updatedAt).getTime()) / 86_400_000);
+  if (!Number.isFinite(days) || days < 0) return null;
+  const text = days === 0 ? "updated today" : days < 30 ? `updated ${days} ${days === 1 ? "day" : "days"} ago` : `updated ${Math.floor(days / 30)} ${Math.floor(days / 30) === 1 ? "month" : "months"} ago`;
+  return { text, stale: days > STALE_DAYS };
+}
+
 export function NetWorth({ onBack }: { onBack: () => void }) {
   const store = useStore();
   const { assets, liabilities, upsertAsset, removeAsset, upsertLiability, removeLiability, ready } = store;
   const [editing, setEditing] = useState<{ kind: "asset" } | { kind: "liability" } | null>(null);
+  const [howOpen, setHowOpen] = useState(false);
+  const [estimateOpen, setEstimateOpen] = useState(false);
 
-  // Same engine as the home screen, so the figure here always matches home.
+  // Same engine as every other screen, so this figure always matches them.
   const snap = useMemo(() => computeSnapshot(store as any, getCurrentMonthKey()), [
     store.assets, store.liabilities, store.investments, store.gold, store.properties, store.structuredLoans, store.loans, store.transactions,
+    store.buckets, store.bucketContributions, store.goals, store.creditCards, store.chits,
   ]);
   const { totalAssets, totalLiab, value: nw } = snap.netWorth;
   const ownAssetNames = new Set(assets.map((a) => (a.name || "").trim().toLowerCase()));
   const ownLiabNames = new Set(liabilities.map((l) => (l.name || "").trim().toLowerCase()));
   const linkedAssets = snap.netWorth.assetLines.filter((l) => !ownAssetNames.has(l.label.trim().toLowerCase()));
   const linkedLiabs = snap.netWorth.liabLines.filter((l) => !ownLiabNames.has(l.label.trim().toLowerCase()));
+  const staleCount = assets.filter((a) => ageText((a as any).updatedAt)?.stale).length;
 
-  // Annualised growth projection
+  // A rough look ahead, at the return and interest rates entered for each item. Not part of net worth.
   const projected = useMemo(() => {
     const annualGain = assets.reduce((s, a) => s + a.value * ((a.expectedReturn ?? DEFAULT_RETURN[a.kind]) / 100), 0);
     const annualInterest = liabilities.reduce((s, l) => s + l.outstanding * (l.interestRate / 100), 0);
-    return { annualGain, annualInterest, net: annualGain - annualInterest };
+    return { annualGain, annualInterest };
   }, [assets, liabilities]);
 
   return (
     <>
-      <Header title="Net Worth" subtitle="North-star metric" showBack onBack={onBack} />
+      <Header title="Net worth" showBack onBack={onBack} />
       <Screen>
-        <div className="px-5 pt-4 space-y-4">
-          <div className="rounded-2xl bg-gradient-to-br from-primary to-indigo-700 text-white p-5">
-            <div className="text-xs uppercase tracking-wider text-white/70">Total net worth</div>
-            <div className="font-display mt-1" style={{ fontSize: 32, fontWeight: 700 }}>{nw < 0 ? "−" : ""}{inr(nw)}</div>
-            <div className="text-[11px] text-white/75 mt-0.5">Assets minus loans — only what you've entered below.</div>
-            <div className="grid grid-cols-2 gap-4 mt-4 pt-4 border-t border-white/15">
-              <div>
-                <div className="text-[10px] uppercase tracking-wider text-white/70">Assets</div>
-                <div className="font-display" style={{ fontSize: 18, fontWeight: 700 }}>{inr(totalAssets)}</div>
-              </div>
-              <div>
-                <div className="text-[10px] uppercase tracking-wider text-white/70">Liabilities</div>
-                <div className="font-display" style={{ fontSize: 18, fontWeight: 700 }}>{inr(totalLiab)}</div>
-              </div>
-            </div>
-            <div className="mt-3 text-xs text-white/85 flex items-center gap-1.5">
-              <TrendingUp className="size-3.5" /> Projected +{inr(Math.round(projected.net))}/yr at current returns
-            </div>
+        <div className="px-5 pt-2 space-y-5">
+          <div>
+            <div className="text-[13px] text-muted-foreground">What you own, minus what you owe</div>
+            <div className={`mt-0.5 font-bold leading-none ${nw < 0 ? "text-destructive" : "text-foreground"}`} style={{ fontSize: 40, letterSpacing: "-0.03em", fontVariantNumeric: "tabular-nums" }}>{nw < 0 ? "−" : ""}{inr(nw)}</div>
+            <div className="mt-2 text-xs text-muted-foreground">{inr(totalAssets)} owned · {inr(totalLiab)} owed</div>
           </div>
 
-          <Section title="Assets" right={
-            <button onClick={() => setEditing({ kind: "asset" })} className="text-xs text-primary flex items-center gap-1" style={{ fontWeight: 600 }}>
-              <Plus className="size-3.5" /> Add
-            </button>
-          }>
-            {!ready ? <Empty>Loading…</Empty>
-              : assets.length === 0 ? <Empty>No assets yet. Add savings, MFs, EPF, gold, property.</Empty>
-              : assets.map((a) => <Row key={a.id} primary={a.name} secondary={`${ASSET_LABELS[a.kind]} · ${a.expectedReturn ?? DEFAULT_RETURN[a.kind]}% p.a.`} amount={inr(a.value)} onDelete={() => removeAsset(a.id)} />)}
-          </Section>
-
-          <Section title="Liabilities" right={
-            <button onClick={() => setEditing({ kind: "liability" })} className="text-xs text-primary flex items-center gap-1" style={{ fontWeight: 600 }}>
-              <Plus className="size-3.5" /> Add
-            </button>
-          }>
-            {liabilities.length === 0 ? <Empty>No loans tracked. Add home loan, credit card, etc.</Empty>
-              : liabilities.map((l) => <Row key={l.id} primary={l.name} secondary={`${LIABILITY_LABELS[l.kind]} · ${l.interestRate}% p.a.${l.emi ? ` · EMI ${inr(l.emi)}` : ""}`} amount={inr(l.outstanding)} negative onDelete={() => removeLiability(l.id)} />)}
-          </Section>
-
-          {(linkedAssets.length > 0 || linkedLiabs.length > 0) && (
-            <Section title="Also counted (from other screens)">
-              {linkedAssets.map((l, i) => <Row key={`a${i}`} primary={l.label} secondary={`${l.detail} · edit on its own screen`} amount={inr(l.value)} />)}
-              {linkedLiabs.map((l, i) => <Row key={`l${i}`} primary={l.label} secondary={`${l.detail} · edit in Loans`} amount={inr(l.value)} negative />)}
-            </Section>
+          {staleCount > 0 && (
+            <p className="rounded-2xl bg-warning/15 px-4 py-3 text-[13px] text-foreground">
+              {staleCount === 1 ? "1 value hasn't" : `${staleCount} values haven't`} been updated in over 3 months. This figure is only as current as the values below.
+            </p>
           )}
 
-          <div className="bg-card rounded-2xl p-4 border border-border/60">
-            <div className="text-xs text-muted-foreground uppercase tracking-wider mb-2" style={{ fontWeight: 600 }}>This year (at expected returns)</div>
-            <div className="flex items-center gap-2 text-sm mb-1">
-              <TrendingUp className="size-4 text-emerald-600" />
-              Asset growth: <span style={{ fontWeight: 700 }}>{inr(Math.round(projected.annualGain))}</span>
-            </div>
-            <div className="flex items-center gap-2 text-sm">
-              <TrendingDown className="size-4 text-rose-600" />
-              Interest paid: <span style={{ fontWeight: 700 }}>{inr(Math.round(projected.annualInterest))}</span>
-            </div>
+          <div className="overflow-hidden rounded-2xl border border-border bg-card">
+            <button onClick={() => setHowOpen((v) => !v)} aria-expanded={howOpen} className="flex min-h-12 w-full items-center justify-between px-4 text-[13px] font-semibold text-foreground active:bg-muted transition-colors">
+              How this is worked out
+              <ChevronDown className={`size-4 text-muted-foreground transition-transform duration-150 ${howOpen ? "rotate-180" : ""}`} aria-hidden />
+            </button>
+            {howOpen && (
+              <div className="border-t border-border p-4 space-y-3 text-[13px] leading-relaxed text-foreground">
+                <p>Net worth is everything you own minus everything you owe. It uses only what you have entered in LiveSync, at the values you entered. Nothing is fetched from a bank or the market.</p>
+                <div>
+                  <div className="font-semibold">Counted as owned</div>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-5 text-muted-foreground">
+                    <li>Accounts and assets you add on this screen</li>
+                    <li>Investments, at the current value you entered</li>
+                    <li>Gold, at the price you paid (it may be worth more or less today)</li>
+                    <li>Property, at your own valuation</li>
+                    <li>Money saved for goals, unless it sits in an account already listed here</li>
+                    <li>Chit fund instalments paid in, until you take the pot</li>
+                    <li>Money other people owe you</li>
+                  </ul>
+                </div>
+                <div>
+                  <div className="font-semibold">Counted as owed</div>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-5 text-muted-foreground">
+                    <li>Loans: the amount still outstanding, not the original loan</li>
+                    <li>Card bills you entered and haven't marked paid</li>
+                    <li>Money you borrowed from people</li>
+                    <li>Chit instalments left after you have taken the pot</li>
+                  </ul>
+                </div>
+                <div>
+                  <div className="font-semibold">Not counted</div>
+                  <p className="mt-1 text-muted-foreground">Anything you haven't entered: bank balances not listed, EPF, vehicles, jewellery. Card spending that isn't on an entered statement is also left out. Add them above if you want them included.</p>
+                </div>
+              </div>
+            )}
           </div>
+
+          <Section title="What you own" total={inr(totalAssets)} right={
+            <button onClick={() => setEditing({ kind: "asset" })} className="flex items-center gap-1 rounded-full bg-muted px-3 py-1.5 text-xs font-semibold text-foreground"><Plus className="size-3.5" aria-hidden /> Add</button>
+          }>
+            {!ready ? <Empty>Loading…</Empty>
+              : assets.length === 0 && linkedAssets.length === 0 ? <Empty>Nothing added yet. Add your bank balance, deposits, EPF or anything else you own.</Empty>
+              : (
+                <>
+                  {assets.map((a) => {
+                    const age = ageText((a as any).updatedAt);
+                    return <Row key={a.id} primary={a.name} secondary={[ASSET_LABELS[a.kind], age?.text].filter(Boolean).join(" · ")} warn={age?.stale ? "Check this value" : undefined} amount={inr(a.value)} onDelete={() => removeAsset(a.id)} deleteLabel={`Remove ${a.name}`} />;
+                  })}
+                  {linkedAssets.map((l, i) => <Row key={`a${i}`} primary={l.label} secondary={`${l.detail} · change it on its own screen`} amount={inr(l.value)} />)}
+                </>
+              )}
+          </Section>
+
+          <Section title="What you owe" total={inr(totalLiab)} right={
+            <button onClick={() => setEditing({ kind: "liability" })} className="flex items-center gap-1 rounded-full bg-muted px-3 py-1.5 text-xs font-semibold text-foreground"><Plus className="size-3.5" aria-hidden /> Add</button>
+          }>
+            {liabilities.length === 0 && linkedLiabs.length === 0 ? <Empty>Nothing owed is recorded. Add a home loan, personal loan or other debt.</Empty>
+              : (
+                <>
+                  {liabilities.map((l) => <Row key={l.id} primary={l.name} secondary={`${LIABILITY_LABELS[l.kind]} · ${l.interestRate}% a year${l.emi ? ` · EMI ${inr(l.emi)}` : ""}`} amount={inr(l.outstanding)} negative onDelete={() => removeLiability(l.id)} deleteLabel={`Remove ${l.name}`} />)}
+                  {linkedLiabs.map((l, i) => <Row key={`l${i}`} primary={l.label} secondary={`${l.detail} · change it on its own screen`} amount={inr(l.value)} negative />)}
+                </>
+              )}
+          </Section>
+
+          {(projected.annualGain > 0 || projected.annualInterest > 0) && (
+            <div className="overflow-hidden rounded-2xl border border-border bg-card">
+              <button onClick={() => setEstimateOpen((v) => !v)} aria-expanded={estimateOpen} className="flex min-h-12 w-full items-center justify-between px-4 text-[13px] font-semibold text-foreground active:bg-muted transition-colors">
+                A rough look at the next 12 months
+                <ChevronDown className={`size-4 text-muted-foreground transition-transform duration-150 ${estimateOpen ? "rotate-180" : ""}`} aria-hidden />
+              </button>
+              {estimateOpen && (
+                <div className="border-t border-border p-4 space-y-2 text-[13px] text-foreground">
+                  <div className="flex justify-between gap-3"><span className="text-muted-foreground">If your assets earn the rates you entered</span><span className="font-semibold">+{inr(Math.round(projected.annualGain))}</span></div>
+                  <div className="flex justify-between gap-3"><span className="text-muted-foreground">Interest on what you owe</span><span className="font-semibold">−{inr(Math.round(projected.annualInterest))}</span></div>
+                  <p className="pt-1 text-xs leading-relaxed text-muted-foreground">An estimate, not a promise. Markets move both ways and returns are not guaranteed. This is not part of your net worth above.</p>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </Screen>
 
@@ -99,40 +148,47 @@ export function NetWorth({ onBack }: { onBack: () => void }) {
   );
 }
 
-function Section({ title, right, children }: { title: string; right?: React.ReactNode; children: React.ReactNode }) {
+function Section({ title, total, right, children }: { title: string; total?: string; right?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <div>
-      <div className="flex items-center justify-between mb-2 px-1">
-        <div className="text-xs text-muted-foreground uppercase tracking-wider" style={{ fontWeight: 600 }}>{title}</div>
+    <section>
+      <div className="mb-2 flex items-center justify-between gap-3">
+        <h2 className="text-[13px] font-medium text-muted-foreground" style={{ lineHeight: 1.4 }}>{title}{total ? <span className="text-foreground"> · {total}</span> : null}</h2>
         {right}
       </div>
-      <div className="bg-card rounded-2xl border border-border/60 overflow-hidden">{children}</div>
-    </div>
+      <div className="overflow-hidden rounded-2xl border border-border bg-card divide-y divide-border">{children}</div>
+    </section>
   );
 }
 
-function Row({ primary, secondary, amount, negative, onDelete }: { primary: string; secondary: string; amount: string; negative?: boolean; onDelete?: () => void }) {
+function Row({ primary, secondary, warn, amount, negative, onDelete, deleteLabel }: { primary: string; secondary: string; warn?: string; amount: string; negative?: boolean; onDelete?: () => void; deleteLabel?: string }) {
+  const [confirm, setConfirm] = useState(false);
   return (
-    <div className="flex items-center gap-3 p-3.5 border-b border-border/60 last:border-0">
-      <div className="size-9 rounded-lg bg-primary/10 text-primary flex items-center justify-center">
-        <Wallet className="size-4" />
+    <div className="px-4 py-3">
+      <div className="flex items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-sm font-semibold text-foreground">{primary}</div>
+          <div className="truncate text-xs text-muted-foreground">{secondary}</div>
+          {warn && <div className="text-xs font-semibold text-destructive">{warn}</div>}
+        </div>
+        <div className={`shrink-0 text-sm font-semibold ${negative ? "text-destructive" : "text-foreground"}`} style={{ fontVariantNumeric: "tabular-nums" }}>{negative ? "−" : ""}{amount}</div>
+        {onDelete && (
+          <button onClick={() => setConfirm((v) => !v)} aria-label={deleteLabel} className="flex size-9 shrink-0 items-center justify-center rounded-full text-muted-foreground active:bg-muted">
+            <Trash2 className="size-4" />
+          </button>
+        )}
       </div>
-      <div className="flex-1 min-w-0">
-        <div className="text-sm truncate" style={{ fontWeight: 600 }}>{primary}</div>
-        <div className="text-xs text-muted-foreground truncate">{secondary}</div>
-      </div>
-      <div className={`text-sm ${negative ? "text-rose-600" : ""}`} style={{ fontWeight: 700 }}>{negative ? "−" : ""}{amount}</div>
-      {onDelete && (
-        <button onClick={onDelete} className="size-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-rose-600">
-          <Trash2 className="size-4" />
-        </button>
+      {confirm && onDelete && (
+        <div className="mt-2 flex gap-2">
+          <button onClick={() => setConfirm(false)} className="rounded-full bg-muted px-3.5 py-2 text-xs font-semibold text-foreground">Keep</button>
+          <button onClick={onDelete} className="rounded-full bg-destructive px-3.5 py-2 text-xs font-semibold text-destructive-foreground">Remove</button>
+        </div>
       )}
     </div>
   );
 }
 
 function Empty({ children }: { children: React.ReactNode }) {
-  return <div className="text-center py-6 text-sm text-muted-foreground">{children}</div>;
+  return <div className="px-4 py-6 text-center text-[13px] text-muted-foreground">{children}</div>;
 }
 
 function AssetSheet({ onClose, onSave }: { onClose: () => void; onSave: (a: Omit<Asset, "id">) => Promise<void> }) {

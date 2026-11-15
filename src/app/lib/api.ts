@@ -7,7 +7,7 @@ import { Capacitor } from "@capacitor/core";
 import { NATIVE_RESET_REDIRECT, parseAuthLink, AuthLink } from "./authLink";
 import { redactText } from "./aiPrivacy";
 import { saveAuthSession, clearAuthSession, saveCachedUserId, loadFromCache, saveToCache, clearCache } from "./localCache";
-import { localList, localUpsert, localRemove, localKey, claimDeviceFor, ALL_COLLECTIONS } from "./localDb";
+import { localList, localUpsert, localRemove, localKey, claimDeviceFor, ALL_COLLECTIONS, DEVICE_ONLY_COLLECTIONS } from "./localDb";
 
 /** Thrown when a write is attempted with no internet connection. */
 export class OfflineError extends Error {
@@ -132,7 +132,7 @@ export function ensureLocalData(): Promise<void> {
         await Promise.race([
           (async () => {
             for (const col of ALL_COLLECTIONS) {
-              if (col === "notes" || col === "inbox") continue;
+              if (DEVICE_ONLY_COLLECTIONS.includes(col)) continue;
               try {
                 const r = await req(`/${col}`);
                 const remote = await Promise.all(
@@ -295,7 +295,7 @@ export const api = {
    */
   eraseCloudCopy: async (onProgress?: (done: number, total: number) => void): Promise<number> => {
     let erased = 0;
-    const cols = ALL_COLLECTIONS.filter((c) => c !== "notes" && c !== "inbox");
+    const cols = ALL_COLLECTIONS.filter((c) => !DEVICE_ONLY_COLLECTIONS.includes(c));
     for (let i = 0; i < cols.length; i++) {
       onProgress?.(i, cols.length);
       try {
