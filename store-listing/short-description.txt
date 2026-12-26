@@ -1,0 +1,1 @@
+Simple money tracker that stays on your phone. Safe-to-spend, card bills, split with friends and red-flag warnings. No SMS reading, no bank passwords, no ads.

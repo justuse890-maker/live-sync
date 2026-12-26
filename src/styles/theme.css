@@ -2,20 +2,20 @@
 
 :root {
   --font-size: 15px;
-  --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
-  --font-display: 'Inter', system-ui, sans-serif;
-  --background: #FAFAF7;
-  --foreground: #111111;
+  --font-sans: 'Noto Sans', system-ui, -apple-system, sans-serif;
+  --font-display: 'Noto Sans', system-ui, sans-serif;
+  --background: #FFF4E8;
+  --foreground: #3B1F33;
   --card: #FFFFFF;
-  --card-foreground: #111111;
+  --card-foreground: #3B1F33;
   --popover: #FFFFFF;
-  --popover-foreground: #111111;
-  --primary: #111111;
-  --primary-foreground: #FFFFFF;
-  --secondary: #F1F5F9;
-  --secondary-foreground: #111111;
-  --muted: #F1F5F9;
-  --muted-foreground: #6B6B66;
+  --popover-foreground: #3B1F33;
+  --primary: #3B1F33;
+  --primary-foreground: #FFF4E8;
+  --secondary: #F7E9DF;
+  --secondary-foreground: #3B1F33;
+  --muted: #F7E9DF;
+  --muted-foreground: #6E4A5E;
   --accent: #EEF2FF;
   --accent-foreground: #3730A3;
   --destructive: #EF4444;
@@ -23,13 +23,13 @@
   --success: #10B981;
   --warning: #F59E0B;
   --danger: #EF4444;
-  --border: #E7E5DF;
+  --border: #EBDBD0;
   --input: transparent;
-  --input-background: #F1F5F9;
+  --input-background: #F7E9DF;
   --switch-background: #CBD5E1;
   --font-weight-medium: 500;
   --font-weight-normal: 400;
-  --ring: #111111;
+  --ring: #3B1F33;
   /* The one accent: add button, active-tab dot, Safe-to-spend bar. Anything drawn on it uses --brand-ink. */
   --brand: #C6F432;
   --brand-ink: #111111;

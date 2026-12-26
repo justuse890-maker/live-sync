@@ -11,7 +11,7 @@ describe("moreMenu", () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
   it("reaches every screen that is not a tab (More opens from the avatar; goals and sip open buckets and investments)", () => {
-    const hidden = SCREEN_IDS.filter((id) => !TAB_SCREENS.includes(id) && id !== "figma" && id !== "profile" && id !== "goals" && id !== "sip" && !items.some((i) => i.id === id));
+    const hidden = SCREEN_IDS.filter((id) => !TAB_SCREENS.includes(id) && id !== "figma" && id !== "profile" && id !== "goals" && id !== "sip" && id !== "family-view" && !items.some((i) => i.id === id));
     expect(hidden).toEqual([]);
   });
   it("has six groups with plain labels", () => {

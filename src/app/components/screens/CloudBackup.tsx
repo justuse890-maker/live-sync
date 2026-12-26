@@ -71,7 +71,8 @@ export function CloudBackup({ onBack }: { onBack: () => void }) {
     setSuccess(null);
     setState("backing-up");
     try {
-      const data = await exportAllCacheData();
+      const data = await exportAllCacheData({ strict: true });
+      if (!Object.values(data).some(rows => rows.length)) throw new Error("No records available to back up.");
       const json = JSON.stringify({
         version: 1,
         exportedAt: new Date().toISOString(),
@@ -112,14 +113,14 @@ export function CloudBackup({ onBack }: { onBack: () => void }) {
         return;
       }
       const parsed = JSON.parse(json);
-      if (!parsed.collections || typeof parsed.collections !== "object") {
+      if (parsed?.app !== "LiveSync AI" || parsed.version !== 1 || !parsed.collections || Array.isArray(parsed.collections) || typeof parsed.collections !== "object" || !Object.entries(parsed.collections).every(([key, rows]) => !key.startsWith("__") && Array.isArray(rows))) {
         setError("Invalid backup format");
         setState("idle");
         return;
       }
-      await importToCacheData(parsed.collections);
+      await importToCacheData(parsed.collections, { strict: true });
       await refresh();
-      setSuccess("Data restored successfully! Your data has been synced.");
+      setSuccess("Financial records restored to this device.");
       setConfirmRestore(null);
       setRestorePass("");
     } catch (e: any) {
@@ -159,7 +160,7 @@ export function CloudBackup({ onBack }: { onBack: () => void }) {
               <div className="text-sm" style={{ fontWeight: 700 }}>Encrypted cloud backup</div>
             </div>
             <p className="text-xs text-white/80 mt-2 leading-relaxed">
-              Back up your financial data to Google Drive with AES-256-GCM encryption before upload. Keep your passphrase safe: it is required to decrypt the backup in the app.
+              Back up financial records (excluding document attachments) to Google Drive with AES-256-GCM encryption before upload. Keep your passphrase safe: it is required to decrypt the backup in the app.
             </p>
           </div>
 

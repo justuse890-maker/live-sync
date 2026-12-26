@@ -1,5 +1,10 @@
-import { useMemo, useState, useEffect } from "react";
-import { todayISO } from "../lib/dateUtils";
+import { applyRules } from "../lib/categoryRules";
+import { TransactionIcon } from "./TransactionIcon";
+import { ChevronDown, Search } from "lucide-react";
+import { expenseCatalog } from "../lib/expenseCatalog";
+import { brandIcon } from "../lib/brandIcon";
+import { useMemo, useState, useEffect, useRef } from "react";
+import { formatMonthName, getMonthKey, todayISO } from "../lib/dateUtils";
 import { X, ArrowDownLeft, ArrowDownRight, ArrowUpRight, ArrowLeftRight, Loader2, Plus, Banknote, Smartphone, CreditCard, Wallet, MoreHorizontal, Trash2, Pencil, Mic, Camera, Info, Home, Car, User, GraduationCap, Building2, Check } from "lucide-react";
 import { PaymentMode, PaymentSplit, useStore } from "../store";
 import { inr } from "./types";
@@ -7,9 +12,8 @@ import { CaptureVoiceScan } from "./CaptureVoiceScan";
 import { usePersona } from "../lib/usePersona";
 import { offerReminder } from "../lib/reminderOfferBus";
 import type { Scope } from "../lib/persona";
-import { TransferPicker, useAccounts, CASH, transferLabelFor } from "./TransferPanel";
+import { acctLabel, TransferPicker, useAccounts, CASH, transferLabelFor } from "./TransferPanel";
 import { hapticLight } from "../lib/native";
-import { feedback } from "../lib/feedback";
 import { numberToIndianWords, sanitizeAmountInput, validateTransactionAmount } from "../lib/currencyUtils";
 
 const loanTypeIcons: Record<string, { label: string; icon: any; color: string }> = {
@@ -32,13 +36,19 @@ const paymentMeta: Record<PaymentMode, { label: string; icon: any; tint: string 
 };
 const paymentOrder: PaymentMode[] = ["cash", "upi", "credit", "debit", "other"];
 
-export function QuickAdd({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { addTransaction, addTransfer, categories, addCategory, creditCards, structuredLoans, properties } = useStore();
+export function QuickAdd({ open, startWithIncome, startWithVoice, onClose }: { open: boolean; startWithIncome?: boolean; startWithVoice?: boolean; onClose: () => void }) {
+  const { addTransaction, addTransfer, categories, addCategory, creditCards, structuredLoans, properties, transactions, setSelectedMonth, categoryRules } = useStore();
   const [tab, setTab] = useState<"manual" | "voice" | "scan">("manual");
   const [type, setType] = useState<"expense" | "income" | "transfer">("expense");
+  const [date, setDate] = useState("");
+  const [submitted, setSubmitted] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const savingRef = useRef(false);
+  const amountRef = useRef<HTMLInputElement>(null);
   const [amount, setAmount] = useState("");
   const [cat, setCat] = useState("Food");
   const [merchant, setMerchant] = useState("");
+  const [incomeSource, setIncomeSource] = useState("");
   const [notes, setNotes] = useState("");
   const [selectedLoanId, setSelectedLoanId] = useState<string | null>(null);
   const [loanPaymentType, setLoanPaymentType] = useState<"emi" | "prepayment">("emi");
@@ -53,10 +63,70 @@ export function QuickAdd({ open, onClose }: { open: boolean; onClose: () => void
   const [trFrom, setTrFrom] = useState("");
   const [trTo, setTrTo] = useState("");
   const trAccounts = useAccounts();
+  const [accountId, setAccountId] = useState("");
+  const [upiApp, setUpiApp] = useState("");
+  const [subcategory, setSubcategory] = useState("");
+  const [categoryOpen, setCategoryOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const categoryHits = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const row of transactions) if (row.type === "expense" && !row.isTransfer) counts.set(row.category, (counts.get(row.category) || 0) + 1);
+    return [...categories].sort((a, b) => (counts.get(b) || 0) - (counts.get(a) || 0));
+  }, [transactions, categories]);
+  const merchantChoices = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const row of transactions) {
+      if (typeof row.merchant === "string" && row.merchant.trim() && row.type === "expense" && !row.isTransfer) {
+        counts.set(row.merchant, (counts.get(row.merchant) || 0) + 1);
+      }
+    }
+    const frequent = [...counts.keys()].sort((a, b) => counts.get(b)! - counts.get(a)!);
+    const names = new Set([...frequent, ...(expenseCatalog[cat]?.merchants || []),
+      ...Object.values(expenseCatalog).flatMap(group => group.merchants)]);
+    const query = merchant.trim().toLowerCase();
+    return [...names].filter((name): name is string => typeof name === "string" && name.toLowerCase().includes(query) && name.toLowerCase() !== query).slice(0, 3);
+  }, [transactions, cat, merchant]);
+  // A payee the person labelled before pre-fills its category, until they pick one themselves.
+  const [catTouched, setCatTouched] = useState(false);
+  useEffect(() => {
+    if (catTouched || !merchant.trim()) return;
+    const rule = applyRules({ id: "", type: "expense", merchant, category: cat } as any, categoryRules);
+    if (rule.category !== cat) setCat(rule.category);
+  }, [merchant, categoryRules]); // eslint-disable-line react-hooks/exhaustive-deps
+  const chooseCategory = (name: string) => {
+    setCatTouched(true);
+    setCat(name); setSubcategory(""); setSelectedLoanId(null); setSearch("");
+  };
+  const movement = ["Self-transfer", "Cash withdrawal", "Saving", "Return / refund"];
+  const chooseMovement = (name: string) => {
+    setSearch(""); setSubmitted(false); setSaveError("");
+    if (name === "Return / refund") { setType("income"); setIncomeSource("Refund"); return; }
+    setType("transfer"); setTrFrom(accountId); setTrTo(name === "Cash withdrawal" ? CASH : "");
+  };
+  const label = (name: string) => name === "Food" ? "Food and drink" : name;
+  const matches = (name: string) => [label(name), ...(expenseCatalog[name]?.details || []), ...(expenseCatalog[name]?.merchants || [])].join(" ").toLowerCase().includes(search.trim().toLowerCase());
+  const chip = "rounded-full border bg-white px-3 py-2 text-xs";
   const { persona } = usePersona();
   const [scope, setScope] = useState<Scope>(() => { try { return localStorage.getItem("ls_last_scope") === "business" ? "business" : "personal"; } catch { return "personal"; } });
 
+  useEffect(() => {
+    if (open && startWithIncome) {
+      setTab("manual");
+      setType("income");
+      setSubmitted(false);
+      setSaveError("");
+    }
+  }, [open, startWithIncome]);
+
+  // Opened from the mic on Home: go straight to speaking. The next ordinary open is manual again.
+  useEffect(() => { if (open) setTab(startWithVoice ? "voice" : "manual"); }, [open, startWithVoice]);
+
   const total = Number(amount || 0);
+  const isIncome = type === "income";
+  const transactionDate = isIncome && date ? date : todayISO();
+  const incomeMonth = getMonthKey(transactionDate);
+  const recordedIncome = isIncome ? transactions.reduce((sum, entry) =>
+    entry.type === "income" && getMonthKey(entry.date) === incomeMonth ? sum + Math.abs(entry.amount) : sum, 0) : 0;
 
   // Closing the sheet steps back over the history entry it pushed when it opened. That step lands
   // after this click, so going somewhere straight away gets undone; wait for it, then go.
@@ -65,9 +135,9 @@ export function QuickAdd({ open, onClose }: { open: boolean; onClose: () => void
     if (window.history.state?.quickAdd) { window.addEventListener("popstate", go, { once: true }); onClose(); }
     else { onClose(); go(); }
   };
-  const amountValidation = useMemo(() => validateTransactionAmount(total, splitOn ? undefined : singleMode), [total, splitOn, singleMode]);
+  const amountValidation = useMemo(() => validateTransactionAmount(total, type === "expense" && !splitOn ? singleMode : undefined), [total, type, splitOn, singleMode]);
   const splitTotal = useMemo(() => splits.reduce((s, p) => s + (Number(p.amount) || 0), 0), [splits]);
-  const splitOk = !splitOn || (total > 0 && Math.abs(splitTotal - total) < 0.01);
+  const splitOk = type !== "expense" || !splitOn || (total > 0 && Math.abs(splitTotal - total) < 0.01);
 
   // Auto-select first card when switching to Credit mode (if none selected)
   const handleSetSingleMode = (m: PaymentMode) => {
@@ -85,10 +155,16 @@ export function QuickAdd({ open, onClose }: { open: boolean; onClose: () => void
     }
   }, [creditCards, singleMode]);
 
+  const amountError = (submitted || amount) && !amountValidation.valid
+    ? (amount ? amountValidation.error : (isIncome ? "Enter the amount received." : "Enter an amount."))
+    : undefined;
+
   const reset = () => {
-    setAmount(""); setMerchant(""); setNotes("");
+    setDate(""); setIncomeSource(""); setSubmitted(false); setSaveError("");
+    setSubcategory(""); setSearch(""); setUpiApp("");
+    setAmount(""); setMerchant(""); setNotes(""); setCatTouched(false);
     setSplitOn(false); setSplits([{ mode: "cash", amount: 0 }, { mode: "upi", amount: 0 }]);
-    setNewCat(""); setShowNewCat(false);
+    setNewCat(""); setShowNewCat(false); setCategoryOpen(false);
     setSelectedCardId(null);
     setSelectedLoanId(null);
     setLoanPaymentType("emi");
@@ -96,95 +172,103 @@ export function QuickAdd({ open, onClose }: { open: boolean; onClose: () => void
   };
 
   const save = async () => {
-    if (saving) return;
-    if (!amount || !splitOk || !amountValidation.valid) {
-      feedback({
-        kind: "error",
-        title: !amount ? "Enter an amount" : !splitOk ? "Split doesn't add up" : "Check the amount",
-        subtitle: !amount ? "Type how much you spent or received" : !splitOk ? "Payment split must equal the total" : undefined,
-      });
+    if (savingRef.current) return;
+    setSubmitted(true);
+    setSaveError("");
+    if (!amountValidation.valid) {
+      amountRef.current?.focus();
       return;
     }
-    if (type === "transfer") {
-      if (!trFrom || !trTo || trFrom === trTo) {
-        feedback({ kind: "error", title: "Choose two different places", subtitle: "Pick where the money moved from and to" });
-        return;
-      }
-      setSaving(true);
-      await addTransfer({
-        amount: total, date: todayISO(),
-        fromAccountId: trFrom === CASH ? undefined : trFrom, toAccountId: trTo === CASH ? undefined : trTo,
-        fromLabel: transferLabelFor(trAccounts, trFrom), toLabel: transferLabelFor(trAccounts, trTo),
-      });
-      setTrFrom(""); setTrTo("");
-      reset();
-      setSaving(false);
-      onClose();
+    if (type === "expense" && !merchant.trim()) {
+      setSaveError("Choose a merchant or enter the name of the person you paid.");
+      document.getElementById("quick-add-merchant")?.focus();
       return;
     }
+    if (!splitOk) {
+      setSaveError("The payment split must equal the expense amount.");
+      return;
+    }
+    if (type === "transfer" && (!trFrom || !trTo || trFrom === trTo)) {
+      setSaveError("Choose two different accounts for this transfer.");
+      return;
+    }
+
+    savingRef.current = true;
     setSaving(true);
-    const isIncome = type === "income";
-    const payments: PaymentSplit[] = isIncome
-      ? []
-      : splitOn
-        ? splits.filter((s) => s.amount > 0)
-        : [{ mode: singleMode, amount: total }];
+    try {
+      if (type === "transfer") {
+        await addTransfer({
+          amount: total, date: transactionDate,
+          fromAccountId: trFrom === CASH ? undefined : trFrom, toAccountId: trTo === CASH ? undefined : trTo,
+          fromLabel: transferLabelFor(trAccounts, trFrom), toLabel: transferLabelFor(trAccounts, trTo),
+        });
+        setTrFrom(""); setTrTo("");
+      } else {
+        const payments: PaymentSplit[] = isIncome ? [] : splitOn
+          ? splits.filter((split) => split.amount > 0)
+          : [{ mode: singleMode, amount: total }];
+        const linkedLoan = selectedLoanId ? structuredLoans.find((loan) => loan.id === selectedLoanId) : null;
+        const sourceName = (isIncome ? incomeSource : merchant).trim() || undefined;
+        const defaultTitle = isIncome ? "Income" : linkedLoan
+          ? `${linkedLoan.lenderName} ${loanPaymentType === "prepayment" ? "Prepayment" : "EMI"}`
+          : cat;
+        const title = sourceName || defaultTitle;
+        const loanId = !isIncome && selectedLoanId ? selectedLoanId : undefined;
 
-    const linkedLoan = selectedLoanId ? structuredLoans.find((l) => l.id === selectedLoanId) : null;
-    const defaultTitle = isIncome
-      ? "Income"
-      : linkedLoan
-      ? `${linkedLoan.lenderName} ${loanPaymentType === "prepayment" ? "Prepayment" : "EMI"}`
-      : cat;
+        await addTransaction({
+          title,
+          category: isIncome ? "Income" : cat,
+          amount: isIncome ? total : -total,
+          type: isIncome ? "income" : "expense",
+          date: transactionDate,
+          merchant: sourceName,
+          subcategory: !isIncome && subcategory ? subcategory : undefined,
+          accountId: !isIncome && !splitOn && ["upi", "debit"].includes(singleMode) ? accountId || undefined : undefined,
+          upiApp: !isIncome && !splitOn && singleMode === "upi" ? upiApp || undefined : undefined,
+          payments: payments.length ? payments : undefined,
+          creditCardId: !isIncome && !splitOn && singleMode === "credit" ? selectedCardId || undefined : undefined,
+          loanId,
+          loanPaymentType: loanId ? loanPaymentType : undefined,
+          notes: notes.trim() || undefined,
+          scope: persona === "business" ? scope : undefined,
+          source: "manual",
+        }, { confirmWrite: true });
 
-    // Fire save — optimistic, so this resolves immediately in memory
-    addTransaction({
-      title: (merchant || defaultTitle).trim(),
-      category: isIncome ? "Income" : cat,
-      amount: isIncome ? total : -total,
-      type: isIncome ? "income" : "expense",
-      date: todayISO(),
-      merchant: merchant ? merchant.trim() : undefined,
-      payments: payments.length ? payments : undefined,
-      creditCardId: (!isIncome && !splitOn && singleMode === "credit" && selectedCardId) ? selectedCardId : undefined,
-      loanId: (!isIncome && (cat === "EMI" || selectedLoanId)) ? (selectedLoanId || undefined) : undefined,
-      loanPaymentType: (!isIncome && selectedLoanId) ? loanPaymentType : undefined,
-      notes: notes ? notes.trim() : undefined,
-      scope: persona === "business" ? scope : undefined,
-      source: "manual",
-    }).catch(() => {}); // errors handled in store
-
-    // Offer "remind me next time?" for ordinary spending (the sheet decides whether one is already set).
-    if (!isIncome) offerReminder({ type: "expense", amount: total, date: todayISO(), title: (merchant || defaultTitle).trim(), merchant: merchant ? merchant.trim() : undefined, category: cat, loanId: (cat === "EMI" || selectedLoanId) ? (selectedLoanId || undefined) : undefined });
-
-    // Tone + haptic + animated confirmation are fired by the store (feedback.ts)
-    reset();
-    setSaving(false);
-    onClose(); // saved on-device instantly — no server round-trip
+        if (isIncome) setSelectedMonth(incomeMonth);
+        else offerReminder({ type: "expense", amount: total, date: transactionDate, title, merchant: sourceName, category: cat, loanId });
+      }
+      reset();
+      onClose();
+    } catch {
+      setSaveError(`Could not save this ${type}. Your entries are still here. Try again.`);
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
   };
 
   const handleAddCategory = async () => {
     const name = newCat.trim();
     if (!name) return;
     await addCategory(name);
-    setCat(name);
+    chooseCategory(name);
     setNewCat("");
     setShowNewCat(false);
   };
 
   if (!open) return null;
   return (
-    <div className="absolute inset-0 z-50 flex items-end" onClick={onClose}>
+    <div className="absolute inset-0 z-50 flex items-end justify-center" role="dialog" aria-modal="true" aria-labelledby="quick-add-title" onClick={() => { if (!savingRef.current) onClose(); }}>
       <div className="absolute inset-0 bg-black/40 animate-in fade-in" />
-      <div onClick={(e) => e.stopPropagation()} className="relative w-full max-h-[92%] overflow-y-auto bg-card rounded-t-3xl p-5 pb-8 animate-in slide-in-from-bottom duration-200">
-        <div className="flex justify-between items-center mb-4">
-          <div className="font-display" style={{ fontSize: 18, fontWeight: 700 }}>Add transaction</div>
-          <button onClick={() => { hapticLight(); onClose(); }} className="size-8 rounded-full bg-muted flex items-center justify-center active:scale-90 transition-transform duration-150">
+      <div onClick={(e) => e.stopPropagation()} className="relative w-full max-w-xl max-h-[94%] overflow-y-auto bg-[#f7f7fb] rounded-t-[30px] p-5 pb-8 shadow-2xl animate-in slide-in-from-bottom duration-200">
+        <div className="mb-5 flex items-center justify-between">
+          <div><h2 id="quick-add-title" className="font-display text-xl font-bold">Add transaction</h2></div>
+          <button aria-label="Close add transaction" disabled={saving} onClick={() => { hapticLight(); onClose(); }} className="size-11 rounded-full bg-white flex items-center justify-center active:scale-90 transition-transform duration-150">
             <X className="size-4" />
           </button>
         </div>
 
-        <div className="bg-muted rounded-xl p-1 flex mb-4">
+        <div className="flex rounded-2xl bg-white p-1.5 mb-3 shadow-sm" role="group" aria-label="Entry method">
           {[
             { id: "manual", label: "Manual", icon: Pencil },
             { id: "voice", label: "Voice", icon: Mic },
@@ -192,9 +276,11 @@ export function QuickAdd({ open, onClose }: { open: boolean; onClose: () => void
           ].map((t) => (
             <button
               key={t.id}
+              disabled={saving}
+              aria-pressed={tab === t.id}
               onClick={() => setTab(t.id as any)}
               className={`flex-1 py-2 rounded-lg text-sm flex items-center justify-center gap-1 transition ${
-                tab === t.id ? "bg-card shadow-sm" : "text-muted-foreground"
+                tab === t.id ? "bg-[#eeecff] text-[#433d96]" : "text-muted-foreground"
               }`}
               style={{ fontWeight: 600 }}
             >
@@ -206,7 +292,7 @@ export function QuickAdd({ open, onClose }: { open: boolean; onClose: () => void
         {tab !== "manual" && <CaptureVoiceScan mode={tab} onClose={onClose} />}
 
         {tab === "manual" && <>
-        <div className="bg-muted rounded-xl p-1 flex mb-4">
+        <div className="flex rounded-2xl bg-white p-1.5 mb-4 shadow-sm" role="group" aria-label="Transaction type">
           {[
             { id: "expense", label: "Expense", icon: ArrowUpRight },
             { id: "income", label: "Income", icon: ArrowDownLeft },
@@ -214,9 +300,11 @@ export function QuickAdd({ open, onClose }: { open: boolean; onClose: () => void
           ].map((t) => (
             <button
               key={t.id}
-              onClick={() => setType(t.id as any)}
+              disabled={saving}
+              aria-pressed={type === t.id}
+              onClick={() => { setType(t.id as typeof type); setSubmitted(false); setSaveError(""); }}
               className={`flex-1 py-2 rounded-lg text-sm flex items-center justify-center gap-1 transition ${
-                type === t.id ? "bg-card shadow-sm" : "text-muted-foreground"
+                type === t.id ? "bg-[#eeecff] text-[#433d96]" : "text-muted-foreground"
               }`}
               style={{ fontWeight: 600 }}
             >
@@ -225,18 +313,24 @@ export function QuickAdd({ open, onClose }: { open: boolean; onClose: () => void
           ))}
         </div>
 
-        <div className="bg-muted/60 rounded-2xl p-4 text-center mb-4 overflow-hidden">
-          <div className="text-xs text-muted-foreground mb-1 font-semibold">Amount</div>
+        <div className="rounded-[24px] bg-[#eae8fa] p-5 text-center mb-4 overflow-hidden">
+          <label htmlFor="quick-add-amount" className="block text-xs text-[#514b8a] mb-2 font-semibold">Amount (required)</label>
           <div className="flex items-center justify-center gap-1.5 max-w-full px-2">
             <span className="font-display text-muted-foreground text-2xl font-bold">₹</span>
             <input
               autoFocus
+              id="quick-add-amount"
+              ref={amountRef}
+              aria-required="true"
+              aria-invalid={!!amountError}
+              aria-describedby={amountError ? "quick-add-amount-error" : undefined}
+              onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void save(); } }}
               inputMode="decimal"
               maxLength={12}
               value={amount}
               onChange={(e) => setAmount(sanitizeAmountInput(e.target.value))}
               placeholder="0"
-              className="bg-transparent outline-none text-center font-display font-bold w-full max-w-[260px] tracking-tight text-foreground"
+              className="bg-transparent outline-none text-center font-display font-bold w-full max-w-[260px] tracking-tight text-[#29255e] placeholder:text-[#8b87b6]"
               style={{ fontSize: amount.length > 7 ? 22 : amount.length > 5 ? 26 : 32, fontWeight: 700 }}
             />
           </div>
@@ -255,11 +349,10 @@ export function QuickAdd({ open, onClose }: { open: boolean; onClose: () => void
             </div>
           )}
 
-          {/* Regulatory Limit Error (Retail Cap) */}
-          {amountValidation.error && Boolean(amount) && (
-            <div className="mt-2 text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-2 text-center font-medium leading-tight">
-              {amountValidation.error}
-            </div>
+          {amountError && (
+            <p id="quick-add-amount-error" role="alert" className="mt-2 rounded-xl bg-destructive/10 p-2 text-sm text-destructive">
+              {amountError}
+            </p>
           )}
         </div>
 
@@ -275,49 +368,69 @@ export function QuickAdd({ open, onClose }: { open: boolean; onClose: () => void
 
         {type !== "transfer" && (
           <>
-            <Field label="Merchant / shop">
+            {isIncome && (
+              <Field label="Date received" htmlFor="quick-add-date">
+                <input id="quick-add-date" type="date" value={transactionDate} onChange={(event) => setDate(event.target.value)} className="w-full rounded-xl bg-muted/60 px-3.5 py-2.5 text-sm" />
+              </Field>
+            )}
+
+            <Field label={isIncome ? "Income source (optional)" : "Paid to (required)"} htmlFor="quick-add-merchant">
               <input
-                value={merchant}
-                onChange={(e) => setMerchant(e.target.value)}
-                placeholder="e.g. Starbucks, BigBasket"
+                id="quick-add-merchant"
+                value={isIncome ? incomeSource : merchant}
+                onChange={(e) => (isIncome ? setIncomeSource : setMerchant)(e.target.value)}
+                placeholder={isIncome ? "e.g. Employer or client" : "Enter a person or business"}
                 className="w-full bg-muted/60 rounded-xl px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
               />
-            </Field>
-
-            <Field label="Category">
-              <div className="flex flex-wrap gap-2">
-                {categories.map((c) => (
-                  <button
-                    key={c}
-                    onClick={() => setCat(c)}
-                    className={`px-3 py-1.5 rounded-full text-xs transition ${
-                      cat === c ? "bg-primary text-primary-foreground" : "bg-muted text-foreground"
-                    }`}
-                    style={{ fontWeight: 600 }}
-                  >
-                    {c}
-                  </button>
-                ))}
-                <button onClick={() => setShowNewCat((v) => !v)} className="px-3 py-1.5 rounded-full text-xs bg-muted text-muted-foreground border border-dashed border-border flex items-center gap-1" style={{ fontWeight: 600 }}>
-                  <Plus className="size-3" /> New
-                </button>
-              </div>
-              {showNewCat && (
-                <div className="mt-2 flex gap-2">
-                  <input
-                    value={newCat}
-                    onChange={(e) => setNewCat(e.target.value)}
-                    onKeyDown={(e) => e.key === "Enter" && handleAddCategory()}
-                    placeholder="Category name"
-                    className="flex-1 bg-muted/60 rounded-xl px-3 py-2 text-sm outline-none"
-                  />
-                  <button onClick={handleAddCategory} className="px-3 rounded-xl bg-primary text-primary-foreground text-xs" style={{ fontWeight: 600 }}>Add</button>
+              {!isIncome && merchantChoices.length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="Suggested payees">
+                  {merchantChoices.map(name => <button key={name} type="button" onClick={() => setMerchant(name)}
+                    className="inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-full border bg-card px-3 text-xs">
+                    <User aria-hidden="true" className="size-3.5 shrink-0" /><span className="truncate">{name}</span>
+                  </button>)}
                 </div>
               )}
             </Field>
 
+            {type === "expense" && <div className="mb-4 rounded-2xl border bg-card">
+              <button type="button" aria-expanded={categoryOpen} aria-controls="expense-category-options"
+                onClick={() => setCategoryOpen(!categoryOpen)} className="flex w-full items-center gap-3 p-3 text-left">
+                <TransactionIcon category={cat} />
+                <span className="min-w-0 flex-1"><span className="block text-xs text-muted-foreground">Category</span>
+                  <strong className="block break-words text-sm">{label(cat)}{subcategory && ` · ${subcategory}`}</strong></span>
+                <ChevronDown aria-hidden="true" className={`size-4 shrink-0 ${categoryOpen ? "rotate-180" : ""}`} />
+              </button>
+              {categoryOpen && <div id="expense-category-options" className="border-t p-3">
+                <label className="mb-2 flex items-center gap-2 rounded-xl bg-muted px-3">
+                  <Search aria-hidden="true" className="size-4 shrink-0" />
+                  <input aria-label="Search categories" placeholder="Find a category or activity" value={search}
+                    onChange={e => setSearch(e.target.value)} className="min-h-11 min-w-0 flex-1 bg-transparent text-sm" />
+                </label>
+                <div className="grid max-h-52 grid-cols-2 gap-1 overflow-y-auto">
+                  {[...categoryHits, ...movement].filter(matches).map(name =>
+                    <button type="button" key={name} aria-pressed={cat === name}
+                      onClick={() => movement.includes(name) ? chooseMovement(name) : chooseCategory(name)}
+                      className={`flex min-h-11 items-center gap-2 rounded-xl p-1 text-left text-xs ${cat === name ? "bg-primary/10 font-bold text-primary" : ""}`}>
+                      <TransactionIcon category={name} isTransfer={movement.includes(name)} />{label(name)}
+                    </button>)}
+                  {![...categoryHits, ...movement].some(matches) && <p className="col-span-2 py-2 text-sm">No matching categories</p>}
+                </div>
+                {!!expenseCatalog[cat]?.details.length && <div className="mt-3 border-t pt-3">
+                  <p className="mb-1 text-xs text-muted-foreground">{label(cat)} activity (optional)</p>
+                  <div className="flex flex-wrap gap-1">{expenseCatalog[cat].details.map(name =>
+                    <button type="button" key={name} aria-pressed={subcategory === name} className={chip + " min-h-11" + (subcategory === name ? " border-primary text-primary" : "")}
+                      onClick={() => setSubcategory(subcategory === name ? "" : name)}>{name}</button>)}</div>
+                </div>}
+                <button type="button" onClick={() => setShowNewCat(!showNewCat)} className="inline-flex min-h-11 items-center gap-1 text-xs text-primary"><Plus className="size-4" />New category</button>
+                {showNewCat && <div className="flex gap-2"><input aria-label="New category name" placeholder="Category name" value={newCat}
+                  onChange={e => setNewCat(e.target.value)} onKeyDown={e => e.key === "Enter" && handleAddCategory()}
+                  className="min-w-0 flex-1 rounded-xl bg-muted p-2 text-sm" />
+                  <button onClick={handleAddCategory} className={chip}>Add</button></div>}
+              </div>}
+            </div>}
+
             {/* Loan / EMI selector when category is EMI or loan is selected */}
-            {cat === "EMI" && (
+            {type === "expense" && cat === "EMI" && (
               <Field
                 label="Select Loan / EMI"
                 rightSlot={
@@ -524,6 +637,7 @@ export function QuickAdd({ open, onClose }: { open: boolean; onClose: () => void
                         return (
                           <button
                             key={m}
+                            aria-pressed={active}
                             onClick={() => handleSetSingleMode(m)}
                             className={`flex flex-col items-center gap-1 py-2.5 rounded-xl text-[10px] transition border ${
                               active ? "border-primary bg-primary/5 text-primary" : "border-transparent bg-muted text-muted-foreground"
@@ -537,6 +651,18 @@ export function QuickAdd({ open, onClose }: { open: boolean; onClose: () => void
                       })}
                     </div>
 
+                    {["upi", "debit"].includes(singleMode) && <div className="mt-3"><Field label="Paid from">
+                      <div className="flex items-center gap-2">{brandIcon(trAccounts.find(a => a.id === accountId)?.bank || "") && <img alt="" className="size-7" src={brandIcon(trAccounts.find(a => a.id === accountId)?.bank || "")} />}
+                        <select aria-label="Paying bank account" value={accountId} onChange={e => setAccountId(e.target.value)} className="flex-1 min-w-0 rounded-xl bg-white p-2 text-sm">
+                          <option value="">Choose bank account</option>{trAccounts.map(a => <option key={a.id} value={a.id}>{acctLabel(a)}</option>)}
+                        </select>
+                      </div>
+                      {!trAccounts.length && <button className={chip} onClick={() => closeThenGo("/accounts")}>Manage bank accounts</button>}
+                      {singleMode === "upi" && <details className="mt-2 text-xs"><summary>{upiApp || "UPI app (optional)"}</summary>
+                        <input aria-label="UPI app" list="upi-apps" value={upiApp} onChange={e => setUpiApp(e.target.value)} placeholder="Select or enter an app" className="mt-2 w-full rounded-xl bg-white p-2" />
+                        <datalist id="upi-apps">{["Google Pay", "PhonePe", "Paytm", "BHIM", "Amazon Pay", "Bank app"].map(name => <option key={name}>{name}</option>)}</datalist>
+                      </details>}
+                    </Field></div>}
                     {/* Credit card selector — appears when Credit mode is active */}
                     {singleMode === "credit" && (
                       <div className="mt-3">
@@ -596,8 +722,9 @@ export function QuickAdd({ open, onClose }: { open: boolean; onClose: () => void
               </Field>
             )}
 
-            <Field label="Notes (optional)">
+            <Field label="Notes (optional)" htmlFor="quick-add-notes">
               <textarea
+                id="quick-add-notes"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 placeholder="What was this for?"
@@ -608,14 +735,30 @@ export function QuickAdd({ open, onClose }: { open: boolean; onClose: () => void
           </>
         )}
 
+        {isIncome && (
+          <div className="my-4 rounded-xl bg-muted px-4 py-3 text-sm">
+            <div className="flex justify-between gap-3">
+              <span>Recorded income · {formatMonthName(incomeMonth, "short")}</span>
+              <strong className="tabular-nums">{inr(recordedIncome, 2)}</strong>
+            </div>
+            {amountValidation.valid && (
+              <div className="mt-2 flex justify-between gap-3 border-t border-border pt-2">
+                <span>Total after saving</span>
+                <strong className="tabular-nums">{inr(recordedIncome + total, 2)}</strong>
+              </div>
+            )}
+          </div>
+        )}
+        {saveError && <p role="alert" className="my-3 rounded-xl bg-destructive/10 p-3 text-sm text-destructive">{saveError}</p>}
         <button
+          type="button"
           onClick={save}
           disabled={saving}
-          className={`w-full bg-primary text-primary-foreground rounded-xl py-3.5 text-sm disabled:opacity-40 ${!amount || !splitOk || !amountValidation.valid ? "opacity-50" : ""} flex items-center justify-center gap-2 mt-1 active:scale-[0.97] transition-transform duration-150`}
+          className="sticky bottom-0 z-10 w-full bg-[#5149aa] text-white rounded-2xl py-3.5 text-sm disabled:opacity-40 flex items-center justify-center gap-2 mt-3 active:scale-[0.97] transition-transform duration-150"
           style={{ fontWeight: 700 }}
         >
           {saving && <Loader2 className="size-4 animate-spin" />}
-          {type === "income" ? "Save income" : type === "transfer" ? "Save transfer" : "Save expense"}
+          {saving ? "Saving…" : type === "income" ? "Save income" : type === "transfer" ? "Save transfer" : "Save expense"}
         </button>
         {type === "expense" && (
           <button
@@ -638,11 +781,13 @@ export function QuickAdd({ open, onClose }: { open: boolean; onClose: () => void
   );
 }
 
-function Field({ label, rightSlot, children }: { label: string; rightSlot?: React.ReactNode; children: React.ReactNode }) {
+function Field({ label, htmlFor, rightSlot, children }: { label: string; htmlFor?: string; rightSlot?: React.ReactNode; children: React.ReactNode }) {
   return (
     <div className="mb-4">
       <div className="flex justify-between items-center mb-1.5">
-        <span className="text-xs text-muted-foreground" style={{ fontWeight: 600 }}>{label}</span>
+        {htmlFor
+          ? <label htmlFor={htmlFor} className="text-xs font-semibold text-muted-foreground">{label}</label>
+          : <span className="text-xs font-semibold text-muted-foreground">{label}</span>}
         {rightSlot}
       </div>
       {children}

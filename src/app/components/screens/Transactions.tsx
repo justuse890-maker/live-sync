@@ -1,4 +1,7 @@
+import { notCountedReasons } from "../../lib/countRules";
+import { unusualSpending } from "../../lib/unusualSpending";
 import { useMemo, useState } from "react";
+import { useSearchParams } from "react-router";
 import {
   ArrowRightLeft,
   Search,
@@ -43,6 +46,8 @@ import {
   XAxis,
   Tooltip,
 } from "recharts";
+import { comparePrice, unitPrice } from "../../lib/groceryPrice";
+import { TransactionIcon } from "../TransactionIcon";
 import { Header, Screen } from "../Shell";
 import { inr } from "../types";
 import { Tx, canEditTx, useStore } from "../../store";
@@ -57,6 +62,7 @@ import {
   getDayOfMonth,
   toISODate,
   displayDay,
+  getCurrentMonthKey,
 } from "../../lib/dateUtils";
 
 const CATEGORY_COLORS: Record<string, string> = {
@@ -125,7 +131,22 @@ export function Transactions() {
   const propertyMap = Object.fromEntries(properties.map((p) => [p.id, p]));
   const [viewMode, setViewMode] = useState<"list" | "analytics">("list");
   const [q, setQ] = useState("");
-  const [cat, setCat] = useState("All");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedType = searchParams.get("type");
+  const entryType = requestedType === "income" || requestedType === "expense" ? requestedType : null;
+  const cat = searchParams.get("category") || "All";
+  const setCat = (category: string) => setSearchParams((previous) => {
+    const next = new URLSearchParams(previous);
+    if (category === "All") next.delete("category");
+    else next.set("category", category);
+    return next;
+  }, { replace: true });
+  const unusualHere = useMemo(() => {
+    if (cat === "All") return null;
+    return unusualSpending(transactions, selectedMonth).find((u) => u.category.toLowerCase() === cat.toLowerCase()) ?? null;
+  }, [transactions, selectedMonth, cat]);
+  const [scope, setScope] = useState("all");
+  const hasBusinessEntries = transactions.some((entry) => entry.scope === "business");
   const [modeFilter, setModeFilter] = useState<string>("All");
   const [editing, setEditing] = useState<Tx | null>(null);
   const [showTransfers, setShowTransfers] = useState(false);
@@ -147,6 +168,24 @@ export function Transactions() {
     return transactions.filter((t) => getMonthKey(t.date) === selectedMonth);
   }, [transactions, selectedMonth]);
 
+  // Every entry of the month for the list, including ones left out of totals (card bill payments, refunds,
+  // excluded entries), each marked with why. Counted purchases come back with their refund-netted amount.
+  const reasons = useMemo(() => notCountedReasons(allTransactions as any), [allTransactions]);
+  const monthlyListed = useMemo(() => {
+    const counted = new Map(monthlyTx.filter((t) => !t.splitOf).map((t) => [t.id, t]));
+    const parts = new Map<string, Tx[]>();
+    for (const p of monthlyTx) if (p.splitOf) parts.set(p.splitOf, [...(parts.get(p.splitOf) ?? []), p]);
+    return allTransactions
+      .filter((t) => !t.isTransfer && getMonthKey(t.date) === selectedMonth)
+      .map((t) => {
+        const ps = parts.get(t.id);
+        // A split entry stays one row; its amount is what counts (after any refund), with the parts in a badge.
+        if (ps) return { ...ps[0], id: t.id, splitOf: undefined, category: t.category, amount: ps.reduce((s, p) => s + p.amount, 0), splitParts: ps.map((p) => ({ category: p.category, amount: Math.abs(p.amount) })) } as Tx;
+        return counted.get(t.id) ?? ({ ...t, notCounted: reasons.get(t.id) ?? "excluded" } as Tx);
+      });
+  }, [allTransactions, monthlyTx, reasons, selectedMonth]);
+  const originalOf = useMemo(() => new Map(allTransactions.map((t) => [t.id, t])), [allTransactions]);
+
   // Own-account transfers this month — shown only when the user asks, never counted.
   const monthlyTransfers = useMemo(
     () => allTransactions.filter((t) => t.isTransfer && getMonthKey(t.date) === selectedMonth),
@@ -164,20 +203,18 @@ export function Transactions() {
 
   // ─── 2. Filtered Transactions (by Search, Category, Payment Mode) ───────────
   const filtered = useMemo(() => {
-    return (showTransfers ? [...monthlyTx, ...monthlyTransfers] : monthlyTx).filter((t) => {
-      const matchQ =
-        !q ||
-        t.title.toLowerCase().includes(q.toLowerCase()) ||
-        (t.merchant && t.merchant.toLowerCase().includes(q.toLowerCase())) ||
-        (t.category && t.category.toLowerCase().includes(q.toLowerCase()));
-      const matchC = cat === "All" || (t.category || "").toLowerCase() === cat.toLowerCase();
+    const query = q.trim().toLowerCase().replace(/\bthis month\b/g, "").trim();
+    return (showTransfers ? [...monthlyListed, ...monthlyTransfers] : monthlyListed).filter((t) => {
+      const matchQ = !query || [t.title, t.merchant, t.category, t.subcategory, t.notes, String(Math.abs(t.amount))].some((field) => field?.toLowerCase().includes(query));
+      const matchScope = scope === "all" || (!t.isTransfer && (t.scope || "personal") === scope);
+      const matchC = cat === "All" || (t.category || "Other").toLowerCase() === cat.toLowerCase();
       const matchMode =
         modeFilter === "All" ||
         (t.payments && t.payments.some((p) => p.mode.toLowerCase() === modeFilter.toLowerCase())) ||
         (modeFilter.toLowerCase() === "credit" && Boolean(t.creditCardId));
-      return matchQ && matchC && matchMode;
+      return matchQ && matchC && matchMode && matchScope && (!entryType || (!t.isTransfer && t.type === entryType));
     });
-  }, [monthlyTx, monthlyTransfers, showTransfers, q, cat, modeFilter]);
+  }, [monthlyListed, monthlyTransfers, showTransfers, q, cat, modeFilter, scope, entryType]);
 
   // Grouped by Date for Timeline List
   const grouped = useMemo(() => {
@@ -185,13 +222,13 @@ export function Transactions() {
       const k = toISODate(t.date);
       if (!acc[k]) acc[k] = { items: [], dayTotal: 0 };
       acc[k].items.push(t);
-      if (t.type === "expense" && !t.isTransfer) acc[k].dayTotal += Math.abs(t.amount);
+      if (t.type === "expense" && !t.isTransfer && !(t as any).notCounted) acc[k].dayTotal += Math.abs(t.amount);
       return acc;
     }, {});
   }, [filtered]);
 
-  const totalIn = filtered.filter((t) => !t.isTransfer && t.type === "income").reduce((s, t) => s + Math.abs(t.amount), 0);
-  const totalOut = filtered.filter((t) => !t.isTransfer && t.type === "expense").reduce((s, t) => s + Math.abs(t.amount), 0);
+  const totalIn = filtered.filter((t) => !t.isTransfer && !(t as any).notCounted && t.type === "income").reduce((s, t) => s + Math.abs(t.amount), 0);
+  const totalOut = filtered.filter((t) => !t.isTransfer && !(t as any).notCounted && t.type === "expense").reduce((s, t) => s + Math.abs(t.amount), 0);
 
   // ─── 3. Visual Spending Categories Breakdown ────────────────────────────────
   const categoryBreakdown = useMemo(() => {
@@ -283,19 +320,21 @@ export function Transactions() {
           <div className="flex justify-between items-center bg-card rounded-2xl p-3.5 border border-border/60 shadow-sm">
             <button
               onClick={handlePrevMonth}
-              className="size-9 bg-muted hover:bg-muted/80 rounded-xl flex items-center justify-center transition active:scale-95"
+              aria-label="Previous month"
+              className="size-11 bg-muted hover:bg-muted/80 rounded-xl flex items-center justify-center transition active:scale-95"
             >
               <ChevronLeft className="size-4 text-slate-700" />
             </button>
             <div className="text-center">
-              <span className="font-display text-sm font-bold text-slate-800">
+              <span className="font-display text-sm font-bold text-foreground" aria-live="polite">
                 {formatMonthName(selectedMonth)}
               </span>
-              <div className="text-[10px] text-muted-foreground">{t("transactions.logged", { count: String(monthlyTx.length) })}</div>
+              <div className="text-[10px] text-muted-foreground">{t("transactions.logged", { count: String(monthlyListed.length) })}</div>
             </div>
             <button
               onClick={handleNextMonth}
-              className="size-9 bg-muted hover:bg-muted/80 rounded-xl flex items-center justify-center transition active:scale-95"
+              aria-label="Next month"
+              className="size-11 bg-muted hover:bg-muted/80 rounded-xl flex items-center justify-center transition active:scale-95"
             >
               <ChevronRight className="size-4 text-slate-700" />
             </button>
@@ -305,6 +344,7 @@ export function Transactions() {
           <div className="bg-card rounded-2xl p-1 border border-border/60 flex shadow-sm">
             <button
               onClick={() => setViewMode("list")}
+              aria-pressed={viewMode === "list"}
               className={`flex-1 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 ${
                 viewMode === "list"
                   ? "bg-primary text-primary-foreground shadow-sm"
@@ -316,6 +356,7 @@ export function Transactions() {
             </button>
             <button
               onClick={() => setViewMode("analytics")}
+              aria-pressed={viewMode === "analytics"}
               className={`flex-1 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 ${
                 viewMode === "analytics"
                   ? "bg-primary text-primary-foreground shadow-sm"
@@ -334,8 +375,8 @@ export function Transactions() {
                 <ArrowDownLeft className="size-3.5" />
                 <span>{t("transactions.totalIncome")}</span>
               </div>
-              <div className="font-display text-emerald-950 mt-1 truncate" style={{ fontSize: 18, fontWeight: 700 }} title={inr(monthTotalIn)}>
-                {inr(monthTotalIn)}
+              <div className="font-display text-emerald-950 mt-1 truncate" style={{ fontSize: 18, fontWeight: 700 }} title={inr(monthTotalIn, 2)}>
+                {inr(monthTotalIn, 2)}
               </div>
               <div className="text-[10px] text-emerald-600/80 mt-0.5">{monthlyTx.filter((t) => t.type === "income").length} credits</div>
             </div>
@@ -522,7 +563,7 @@ export function Transactions() {
                 onClick={() => setViewMode("list")}
                 className="w-full bg-primary text-primary-foreground font-bold py-3 rounded-2xl text-xs flex items-center justify-center gap-2 shadow-sm"
               >
-                <ListFilter className="size-4" /> View Full Transaction Log ({monthlyTx.length})
+                <ListFilter className="size-4" /> View Full Transaction Log ({monthlyListed.length})
               </button>
             </div>
           )}
@@ -566,20 +607,28 @@ export function Transactions() {
                 </div>
               )}
 
+              <details className="rounded-2xl border border-border bg-card p-4">
+                <summary className="cursor-pointer text-sm font-bold">Grocery store and item history</summary>
+                <GroceryHistory transactions={transactions} selectedMonth={selectedMonth} />
+              </details>
+
               {/* Search Bar */}
               <div className="flex gap-2">
                 <div className="flex-1 relative">
                   <Search className="size-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     value={q}
+                    aria-label="Search transactions"
+                    type="search"
                     onChange={(e) => setQ(e.target.value)}
                     placeholder="Search by merchant, note, category..."
-                    className="w-full bg-card border border-border rounded-xl pl-9 pr-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30"
+                    className="w-full bg-card border border-border rounded-xl pl-9 pr-12 py-2.5 text-sm outline-none focus:ring-2 focus:ring-primary/30 [&::-webkit-search-cancel-button]:appearance-none"
                   />
                   {q && (
                     <button
                       onClick={() => setQ("")}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-slate-800"
+                      aria-label="Clear search"
+                      className="absolute right-0 top-1/2 grid size-11 -translate-y-1/2 place-items-center text-muted-foreground hover:text-slate-800"
                     >
                       <X className="size-3.5" />
                     </button>
@@ -587,6 +636,34 @@ export function Transactions() {
                 </div>
               </div>
 
+              {unusualHere && !q && (
+                <div role="status" className="rounded-xl bg-warning/15 px-3 py-2 text-sm">
+                  <b>{unusualHere.category} is {unusualHere.percent}% above usual</b>
+                  <span className="block text-xs text-muted-foreground">
+                    {inr(unusualHere.current)} so far across {unusualHere.count} {unusualHere.count === 1 ? "entry" : "entries"}. You usually spend about {inr(unusualHere.usual)} by {selectedMonth === getCurrentMonthKey() ? "this date" : "month end"} (average of the last {unusualHere.monthsCompared} months).
+                  </span>
+                </div>
+              )}
+              {(q || cat !== "All") && <div role="status" className="rounded-xl bg-primary/5 px-3 py-2 text-sm text-primary"><b>{filtered.length} matching {filtered.length === 1 ? "transaction" : "transactions"}</b><span className="block text-xs">Spent {inr(totalOut, 2)} · Received {inr(totalIn, 2)} · {formatMonthName(selectedMonth)}</span></div>}
+              {(() => {
+                const totals = new Map<string, { total: number; count: number }>();
+                for (const item of filtered) {
+                  if (item.type !== "expense" || item.isTransfer || !item.merchant?.trim()) continue;
+                  const name = item.merchant.trim(); const previous = totals.get(name) || { total: 0, count: 0 };
+                  totals.set(name, { total: previous.total + Math.abs(item.amount), count: previous.count + 1 });
+                }
+                const merchants = [...totals].sort((a, b) => b[1].total - a[1].total).slice(0, 6);
+                return merchants.length ? <div className="rounded-2xl border bg-card p-4"><h3 className="text-sm font-bold">Spending by merchant</h3><div className="mt-2 space-y-1">{merchants.map(([name, stats]) => <button key={name} onClick={() => setQ(name)} className="flex min-h-11 w-full items-center gap-2 text-left"><TransactionIcon merchant={name} /><span className="min-w-0 flex-1 truncate text-sm">{name}<span className="block text-xs text-muted-foreground">{stats.count} {stats.count === 1 ? "entry" : "entries"}</span></span><b className="text-sm">{inr(stats.total)}</b></button>)}</div></div> : null;
+              })()}
+              {entryType && (
+                <button aria-label="Clear transaction type filter" onClick={() => setSearchParams(previous => {
+                  const next = new URLSearchParams(previous);
+                  next.delete("type");
+                  return next;
+                }, { replace: true })} className="inline-flex min-h-11 items-center gap-2 rounded-full bg-primary/10 px-4 text-sm font-semibold text-primary">
+                  {entryType === "income" ? "Income only" : "Expenses only"} <X className="size-4" aria-hidden />
+                </button>
+              )}
               {/* Category Filter Chips with Live Spend Amounts */}
               <div
                 className="flex gap-2 overflow-x-auto -mx-5 px-5 pb-1"
@@ -598,6 +675,7 @@ export function Transactions() {
                     <button
                       key={c.name}
                       onClick={() => setCat(c.name)}
+                      aria-pressed={isSelected}
                       className={`shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all flex items-center gap-1.5 ${
                         isSelected
                           ? "bg-primary text-primary-foreground shadow-sm"
@@ -615,17 +693,30 @@ export function Transactions() {
                 })}
               </div>
 
+              {hasBusinessEntries && (
+                <label className="flex items-center justify-between gap-3 text-sm font-semibold">
+                  Transaction scope
+                  <select value={scope} onChange={(event) => setScope(event.target.value)} className="min-h-11 rounded-xl border border-border bg-card px-3 font-normal">
+                    <option value="all">All entries</option>
+                    <option value="personal">Personal</option>
+                    <option value="business">Business</option>
+                  </select>
+                </label>
+              )}
+
               {/* Active Filter Indicator */}
-              {(cat !== "All" || q) && (
+              {(cat !== "All" || q || scope !== "all" || modeFilter !== "All") && (
                 <div className="flex items-center justify-between text-xs bg-primary/5 text-primary px-3 py-2 rounded-xl border border-primary/15">
                   <div className="flex items-center gap-1.5 font-medium truncate">
                     <Filter className="size-3" />
-                    <span>Filtering by: {cat !== "All" ? `Category: ${cat}` : ""} {q ? `Search: "${q}"` : ""}</span>
+                    <span>Filters applied</span>
                   </div>
                   <button
                     onClick={() => {
                       setCat("All");
                       setQ("");
+                      setScope("all");
+                      setModeFilter("All");
                     }}
                     className="font-bold text-[11px] underline ml-2 shrink-0"
                   >
@@ -662,108 +753,43 @@ export function Transactions() {
                       {groupData.items.map((t) => {
                         const editable = canEditTx(t);
                         const isIncome = t.type === "income";
-                        const Icon = getCategoryIcon(t.category);
-                        const catColor = getCategoryColor(t.category);
-                        const pctOfTotal = monthTotalOut > 0 ? (Math.abs(t.amount) / monthTotalOut) * 100 : 0;
+                        const modes = t.payments?.map(p => paymentShort(p.mode)) || [];
+                        const method = modes.length > 1 ? modes.join(" + ") : modes[0] || (t.creditCardId ? "Credit" : "");
+                        const card = t.creditCardId && cardMap[t.creditCardId];
+                        const loan = t.loanId && loanMap[t.loanId];
+                        const details = [t.category, t.subcategory, t.scope === "business" && "Business"].filter(Boolean).join(" · ");
 
                         return (
                           <button
                             key={t.id}
-                            onClick={() => (t.isTransfer ? setTransferView(t) : setEditing(t))}
-                            className={`w-full text-left flex items-center gap-3 p-3.5 hover:bg-muted/40 transition active:bg-muted/60 ${t.isTransfer ? "opacity-70" : ""}`}
+                            onClick={() => (t.isTransfer ? setTransferView(t) : setEditing(originalOf.get(t.id) ?? t))}
+                            className={`w-full text-left flex items-center gap-3 p-3.5 hover:bg-muted/40 transition active:bg-muted/60 ${t.isTransfer || (t as any).notCounted ? "opacity-70" : ""}`}
                           >
-                            {/* Category Icon Badge */}
-                            <div
-                              className="size-10 rounded-xl flex items-center justify-center shrink-0 transition-transform"
-                              style={{
-                                background: isIncome ? "#10B98115" : `${catColor}18`,
-                                color: isIncome ? "#10B981" : catColor,
-                              }}
-                            >
-                              <Icon className="size-5" />
-                            </div>
+                            <TransactionIcon merchant={t.merchant || t.title} category={t.category} type={t.type} isTransfer={t.isTransfer} />
 
                             {/* Details */}
                             <div className="flex-1 min-w-0">
                               <div className="text-sm font-bold text-slate-800 truncate flex items-center gap-1.5">
                                 <span className="truncate">{t.merchant || t.title}</span>
-                                {editable ? (
-                                  <span
-                                    title="Editable"
-                                    className="size-1.5 rounded-full bg-amber-500 animate-pulse shrink-0"
-                                  />
-                                ) : (
-                                  <Lock className="size-3 text-muted-foreground/60 shrink-0" />
-                                )}
+                                {!editable && <Lock aria-label="Read only" className="size-3 shrink-0 text-muted-foreground" />}
                               </div>
-
-                              <div className="text-xs text-muted-foreground flex items-center gap-1.5 mt-0.5 truncate">
-                                <span className="font-medium text-slate-600">{t.category}</span>
-                                <TxKindBadge tx={t as any} />
-                                <TxSourceBadge tx={t as any} />
-                                {((t.loanId && loanMap[t.loanId]) || (t.creditCardId && cardMap[t.creditCardId]) || (t.payments && t.payments.length > 0)) && (
-                                  <>
-                                    <span>&middot;</span>
-                                    {t.loanId && loanMap[t.loanId] ? (
-                                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md border text-blue-700 bg-blue-50 border-blue-200">
-                                        {loanMap[t.loanId].loanType === "car_loan" ? (
-                                          <Car className="size-3 shrink-0" />
-                                        ) : (
-                                          <Home className="size-3 shrink-0" />
-                                        )}
-                                        <span className="font-bold">{loanMap[t.loanId].lenderName}</span>
-                                        {loanMap[t.loanId].linkedPropertyId && propertyMap[loanMap[t.loanId].linkedPropertyId!] && (
-                                          <span className="text-[10px] text-blue-600/80 font-normal">
-                                            ({propertyMap[loanMap[t.loanId].linkedPropertyId!].name})
-                                          </span>
-                                        )}
-                                        {t.loanPaymentType === "prepayment" ? (
-                                          <span className="bg-amber-100 text-amber-800 text-[9px] px-1 rounded font-bold uppercase">Pre-pay</span>
-                                        ) : (
-                                          <span className="bg-blue-100 text-blue-800 text-[9px] px-1 rounded font-semibold">EMI</span>
-                                        )}
-                                      </span>
-                                    ) : t.creditCardId && cardMap[t.creditCardId] ? (
-                                      <span
-                                        className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md border"
-                                        style={{
-                                          color: cardMap[t.creditCardId].color || "#4338CA",
-                                          backgroundColor: `${cardMap[t.creditCardId].color || "#4338CA"}15`,
-                                          borderColor: `${cardMap[t.creditCardId].color || "#4338CA"}30`,
-                                        }}
-                                      >
-                                        <CreditCard className="size-3 shrink-0" />
-                                        <span className="font-bold">{cardMap[t.creditCardId].cardName}</span>
-                                        <span className="opacity-75 font-mono text-[10px]">&bull;&bull;&bull;&bull; {cardMap[t.creditCardId].last4Digits}</span>
-                                      </span>
-                                    ) : (
-                                      <span className="text-[11px] font-semibold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
-                                        {t.payments && t.payments.length === 1
-                                          ? paymentShort(t.payments[0].mode)
-                                          : t.payments && t.payments.length > 1
-                                          ? `Split ${t.payments.map((p) => paymentShort(p.mode)).join("+")}`
-                                          : "Credit"}
-                                      </span>
-                                    )}
-                                  </>
-                                )}
-                              </div>
+                              <p className="mt-0.5 truncate text-xs text-muted-foreground">{details}</p>
+                              {card && <p className="truncate text-xs text-muted-foreground">{card.cardName} · {card.last4Digits}</p>}
+                              {loan && <p className="truncate text-xs text-muted-foreground">{[loan.lenderName, loan.linkedPropertyId && propertyMap[loan.linkedPropertyId]?.name, t.loanPaymentType === "prepayment" ? "Prepayment" : "EMI"].filter(Boolean).join(" · ")}</p>}
+                              <div className="flex flex-wrap gap-1"><TxKindBadge tx={t} notCounted={(t as any).notCounted} refunded={(t as any).refundedAmount} splitParts={(t as any).splitParts} /><TxSourceBadge tx={t} /></div>
+                              {t.notes && <p className="mt-1 truncate text-xs text-muted-foreground">{t.notes}</p>}
                             </div>
 
                             {/* Amount & Share */}
-                            <div className="text-right shrink-0">
+                            <div className="max-w-[44%] shrink-0 text-right tabular-nums">
                               <div
                                 className={`text-sm font-extrabold ${
                                   isIncome ? "text-emerald-600" : "text-slate-900"
                                 }`}
                               >
-                                {isIncome ? "+" : "-"}{inr(t.amount)}
+                                {isIncome ? "+" : "-"}{inr(Math.abs(t.amount), isIncome || !Number.isInteger(t.amount) ? 2 : 0)}
                               </div>
-                              {!isIncome && pctOfTotal >= 5 && (
-                                <div className="text-[10px] font-semibold text-rose-600/80 mt-0.5">
-                                  {pctOfTotal.toFixed(0)}% of month
-                                </div>
-                              )}
+                              {method && <div className="mt-1 text-xs text-muted-foreground">{method}</div>}
                             </div>
                           </button>
                         );
@@ -775,7 +801,7 @@ export function Transactions() {
                 {filtered.length === 0 && (
                   <div className="text-center py-12 bg-card rounded-2xl border border-border/60 text-sm text-muted-foreground">
                     <Filter className="size-8 mx-auto mb-2 text-muted-foreground/40" />
-                    No transactions match the selected filters or month.
+                    {monthlyTx.length || (showTransfers && monthlyTransfers.length) ? "No transactions match your filters." : "No transactions recorded for this month."}
                   </div>
                 )}
               </div>
@@ -793,5 +819,61 @@ export function Transactions() {
       <AddTransferSheet open={transferSheet} onClose={() => setTransferSheet(false)} />
       <TransferDetail tx={transferView} onClose={() => setTransferView(null)} />
     </>
+  );
+}
+
+
+function GroceryHistory({ transactions, selectedMonth }: { transactions: Tx[]; selectedMonth: string }) {
+  const [query, setQuery] = useState("");
+  const [product, setProduct] = useState("");
+  const [period, setPeriod] = useState(1);
+  const grocery = transactions.filter((entry) => entry.type === "expense" && (entry.category || "").toLowerCase() === "grocery");
+  const stores = new Map<string, number>();
+  for (const entry of grocery) {
+    if (getMonthKey(entry.date) !== selectedMonth) continue;
+    const name = entry.merchant?.trim() || "Store not specified";
+    stores.set(name, (stores.get(name) ?? 0) + Math.abs(entry.amount));
+  }
+  const rows = grocery.flatMap((entry) => (entry.receiptItems ?? []).map((item) => ({ ...item, date: entry.date, store: entry.merchant || "Store not specified", id: entry.id })))
+    .filter((item) => item.name.toLowerCase().includes(query.trim().toLowerCase()))
+    .sort((a, b) => toISODate(b.date).localeCompare(toISODate(a.date)));
+  const choices = new Map<string, { name: string; unit: string }>();
+  for (const row of rows) {
+    const price = unitPrice(row);
+    if (price) {
+      const key = JSON.stringify([row.name.trim().toLocaleLowerCase(), price.unit]);
+      if (!choices.has(key)) choices.set(key, { name: row.name.trim(), unit: price.unit });
+    }
+  }
+  const selected = choices.get(product);
+  const comparison = selected ? comparePrice(rows, selected.name, selected.unit, period) : null;
+  return (
+    <div className="mt-4 space-y-4 text-sm">
+      <div>
+        <h3 className="font-semibold">Store spending · {formatMonthName(selectedMonth)}</h3>
+        {stores.size ? <ul className="mt-2 space-y-1">{[...stores].sort((a, b) => b[1] - a[1]).map(([name, amount]) => <li key={name} className="flex justify-between gap-3"><span>{name}</span><span>{inr(amount, 2)}</span></li>)}</ul> : <p className="mt-1 text-muted-foreground">No grocery expenses for this month.</p>}
+      </div>
+      <div>
+        <label htmlFor="grocery-history-search" className="font-semibold">Receipt item history</label>
+        <input id="grocery-history-search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search item name" className="mt-2 w-full rounded-xl border border-border bg-background px-3 py-2" />
+        {choices.size > 0 && <div className="mt-3 space-y-2 rounded-xl bg-muted p-3">
+          <label className="block font-semibold">Compare a product
+            <select value={product} onChange={(event) => setProduct(event.target.value)} className="mt-1 w-full rounded-lg border bg-background p-2 font-normal">
+              <option value="">Choose a product</option>
+              {[...choices].map(([key, value]) => <option key={key} value={key}>{value.name} · per {value.unit}</option>)}
+            </select>
+          </label>
+          <label className="block font-semibold">Compare against
+            <select value={period} onChange={(event) => setPeriod(Number(event.target.value))} className="mt-1 w-full rounded-lg border bg-background p-2 font-normal"><option value={1}>At least one month earlier</option><option value={12}>At least one year earlier</option></select>
+          </label>
+          {comparison && <div aria-live="polite" className="space-y-1">
+            <p>Latest {comparison.latest.date} · {comparison.latest.store} · {inr(unitPrice(comparison.latest)!.value, 2)} / {selected!.unit}</p>
+            {comparison.previous ? <><p>Earlier {comparison.previous.date} · {comparison.previous.store} · {inr(unitPrice(comparison.previous)!.value, 2)} / {selected!.unit}</p><p className="font-semibold">{comparison.change === null ? "Percentage change unavailable for a zero earlier price." : comparison.change === 0 ? "Price unchanged" : `Price ${comparison.change > 0 ? "up" : "down"} ${Math.abs(comparison.change).toFixed(1)}%`}</p></> : <p>No matching purchase at least {period === 1 ? "one month" : "one year"} earlier.</p>}
+          </div>}
+        </div>}
+        <p className="mt-2 text-xs text-muted-foreground">Match the same product and package. Choose units during receipt review to compare prices per kg, litre, piece or pack.</p>
+        {rows.length ? <ul className="mt-2 divide-y divide-border">{rows.map((item, index) => <li key={`${item.id}-${index}`} className="flex justify-between gap-3 py-2"><span>{item.name}<span className="block text-xs text-muted-foreground">{item.store} · {item.date}{item.qty ? ` · Qty ${item.qty}` : ""}</span></span><span className="shrink-0 font-semibold">{item.price != null ? inr(item.price, 2) : "Price unavailable"}</span></li>)}</ul> : <p className="mt-2 text-muted-foreground">No matching saved receipt items. Scan a grocery receipt and review its items before saving.</p>}
+      </div>
+    </div>
   );
 }

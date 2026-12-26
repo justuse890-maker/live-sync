@@ -303,7 +303,9 @@ export function detectLeaks(
   // monthly intervals that are not already tracked in Subscription Shield.
   const trackedNames = subscriptions.map((s: any) => (s.name || "").toLowerCase());
   const recurring: Record<string, Tx[]> = {};
-  for (const t of transactions.filter((t) => t.type === "expense")) {
+  // Rent, everyday shopping, loan payments and utility bills repeat by nature; repeating does not make them a leak.
+  const expectedRx = /rent|food|dining|grocer|travel|transport|fuel|cash|medical|education|emi|loan|insurance|premium|invest|mutual|saving|chit|credit card|card bill|bill|family|salary/i;
+  for (const t of transactions.filter((t) => t.type === "expense" && !expectedRx.test(t.category || ""))) {
     const name = (t.merchant || t.title || "Other").trim();
     if (trackedNames.some((tracked) => tracked && name.toLowerCase().includes(tracked))) continue;
     const key = `${name.toLowerCase()}::${Math.round(Math.abs(t.amount))}`;
@@ -938,11 +940,12 @@ export type AccountSummary = {
 export function getAccountSummary(transactions: Tx[], accountId: string, monthKey?: string): AccountSummary {
   let filtered = transactions.filter((t) => t.accountId === accountId);
   if (monthKey) filtered = filtered.filter((t) => getMonthKey(t.date) === monthKey);
-  const income = filtered.filter((t) => t.type === "income").reduce((s, t) => s + Math.abs(t.amount), 0);
-  const expense = filtered.filter((t) => t.type === "expense").reduce((s, t) => s + Math.abs(t.amount), 0);
+  const spending = filtered.filter((t) => !t.isTransfer);
+  const income = spending.filter((t) => t.type === "income").reduce((s, t) => s + Math.abs(t.amount), 0);
+  const expense = spending.filter((t) => t.type === "expense").reduce((s, t) => s + Math.abs(t.amount), 0);
   // Find top category
   const catMap: Record<string, number> = {};
-  for (const t of filtered.filter((t) => t.type === "expense")) {
+  for (const t of spending.filter((t) => t.type === "expense")) {
     const cat = t.category || "Other";
     catMap[cat] = (catMap[cat] || 0) + Math.abs(t.amount);
   }

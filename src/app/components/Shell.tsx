@@ -32,9 +32,9 @@ export function Header({ title, subtitle, showBack, onBack, right }: Omit<Props,
 
   return (
     <div className="sticky top-0 z-20 bg-background/92 backdrop-blur-lg">
-      <div className="px-5 pt-5 pb-3 flex items-center gap-3">
+      <div className="mx-auto flex w-full max-w-5xl items-center gap-3 px-4 py-3 sm:px-6">
         {showBack ? (
-          <button onClick={onBack} className="p-2 -ml-2 rounded-full hover:bg-muted">
+          <button onClick={onBack} aria-label="Go back" className="grid size-11 shrink-0 place-items-center rounded-full bg-muted hover:bg-muted/70">
             <ChevronLeft className="size-5" />
           </button>
         ) : (

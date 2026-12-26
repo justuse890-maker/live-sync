@@ -1,9 +1,26 @@
 import { useState } from "react";
-import { Shield, Cloud, Lock, Cpu, Trash2, LogOut, AlertTriangle, CheckCircle2, Server, Key, RefreshCw, Loader2, Eye, EyeOff, Smartphone } from "lucide-react";
+import { Shield, Cloud, Lock, Cpu, Trash2, LogOut, AlertTriangle, CheckCircle2, Server, Key, RefreshCw, Loader2, Eye, EyeOff, Smartphone, Download } from "lucide-react";
 import { Header, Screen } from "../Shell";
+import { exportCsv } from "../../lib/csvExport";
 import { api } from "../../lib/api";
 
 export function DataSafety({ onBack, onDeleteSuccess }: { onBack: () => void; onDeleteSuccess: () => void }) {
+  const [exporting, setExporting] = useState(false);
+  const [exportMessage, setExportMessage] = useState("");
+
+  const handleCsvExport = async () => {
+    setExporting(true);
+    setExportMessage("");
+    try {
+      const result = await exportCsv();
+      if (result === "saved") setExportMessage("CSV export is ready.");
+    } catch {
+      setExportMessage("Could not export data. Please try again.");
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleteInput, setDeleteInput] = useState("");
   const [deleting, setDeleting] = useState(false);
@@ -73,7 +90,7 @@ export function DataSafety({ onBack, onDeleteSuccess }: { onBack: () => void; on
               color="text-emerald-500"
               bg="bg-emerald-500/10"
               title="Encrypted backups you control"
-              desc="Google Drive backups are encrypted with your passphrase (AES-256-GCM) before leaving the phone and go to your own Drive."
+              desc="Backup files and Google Drive backups are encrypted with your password (AES-256-GCM) before leaving the phone. You choose where they go."
             />
             <SafetyRow
               icon={<Smartphone className="size-4" />}
@@ -156,6 +173,11 @@ export function DataSafety({ onBack, onDeleteSuccess }: { onBack: () => void; on
 
           {/* Actions */}
           <div className="space-y-3 pt-2">
+            <button type="button" onClick={handleCsvExport} disabled={exporting} className="w-full bg-card rounded-2xl border border-border/60 p-4 flex items-center gap-3 text-left disabled:opacity-50">
+              <span className="size-10 rounded-xl bg-emerald-500/10 text-emerald-600 flex items-center justify-center"><Download className="size-5" /></span>
+              <span className="flex-1"><span className="block text-sm font-semibold">{exporting ? "Preparing CSV…" : "Export data as CSV"}</span><span className="block text-xs text-muted-foreground mt-0.5">Save your records to a CSV file</span></span>
+            </button>
+            {exportMessage && <p role="status" className="text-sm text-foreground">{exportMessage}</p>}
             {/* Sign Out */}
             <button
               onClick={() => setShowSignOutConfirm(true)}

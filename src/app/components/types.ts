@@ -3,6 +3,10 @@ export const SCREEN_IDS = [
   "dashboard",
   "overview",
   "money-check",
+  "commitments",
+  "spend",
+  "owe",
+  "where",
   "household",
   "transactions",
   "goals",
@@ -24,8 +28,10 @@ export const SCREEN_IDS = [
   "networth",
   "timeline",
   "calendar",
+  "bills-calendar",
   "notifications",
   "family",
+  "family-view",
   "staff",
   "society",
   "reminders",
@@ -56,6 +62,7 @@ export const SCREEN_IDS = [
   "contact",
   "data-safety",
   "cloud-backup",
+  "backup-file",
   "spending-patterns",
   "money-flow",
   "language-settings",
@@ -69,7 +76,7 @@ export type ScreenId = (typeof SCREEN_IDS)[number];
 export const TAB_SCREENS: ScreenId[] = ["dashboard", "transactions", "cards", "split"];
 
 
-export const inr = (n: number | any) => {
+export const inr = (n: number | any, fractionDigits = 0) => {
   const num = typeof n === "number" ? n : Number(n);
   if (isNaN(num) || !isFinite(num)) return "₹0";
   const abs = Math.abs(num);
@@ -81,5 +88,5 @@ export const inr = (n: number | any) => {
     }
     return "₹" + cr.toLocaleString("en-IN", { maximumFractionDigits: 2 }) + " Cr";
   }
-  return "₹" + abs.toLocaleString("en-IN", { maximumFractionDigits: 0 });
+  return "₹" + abs.toLocaleString("en-IN", { minimumFractionDigits: Number.isInteger(abs) ? 0 : fractionDigits, maximumFractionDigits: fractionDigits });
 };

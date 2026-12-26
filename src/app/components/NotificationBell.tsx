@@ -24,7 +24,7 @@ export function NotificationBell() {
   return (
     <button
       onClick={() => { tap(); navigate("/notifications"); }}
-      className="relative p-1.5 rounded-lg hover:bg-muted transition active:scale-90"
+      className="relative grid size-11 shrink-0 place-items-center rounded-full hover:bg-muted transition active:scale-90"
       aria-label={unread ? `Notifications, ${unread} unread` : "Notifications"}
     >
       <Bell className={`size-5 text-muted-foreground ${ring ? "ls-bell-ring" : ""}`} />

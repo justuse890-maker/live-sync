@@ -13,10 +13,15 @@ export type MoreGroup = { key: "plan" | "borrowing" | "wealth" | "insights" | "h
 export const MORE_GROUPS: MoreGroup[] = [
   {
     key: "plan", title: "Plan", items: [
+      { id: "spend", label: "What can I spend?", keywords: "daily limit safe to spend today" },
+      { id: "owe", label: "What do I owe?", keywords: "due bills payments loans" },
+      { id: "where", label: "Where did it go?", keywords: "spending categories month" },
+      { id: "commitments", label: "Monthly commitments and Can I afford it", keywords: "emi fixed payments buy afford purchase" },
       { id: "overview", label: "Full overview", keywords: "dashboard snapshot summary" },
       { id: "budgets", label: "Budgets", keywords: "limits" },
       { id: "buckets", label: "Goals", keywords: "savings goals buckets targets" },
       { id: "subscriptions", label: "Subscriptions", keywords: "subscription shield renewals" },
+      { id: "bills-calendar", label: "Bills calendar", keywords: "upcoming due payments" },
       { id: "notes", label: "Bills and notes", keywords: "reminders to-do" },
       { id: "calendar", label: "Money calendar", keywords: "life os calendar" },
       { id: "emergency", label: "Emergency fund", keywords: "emergency survival runway" },
@@ -59,7 +64,7 @@ export const MORE_GROUPS: MoreGroup[] = [
   {
     key: "home", title: "Home and family", items: [
       { id: "household", label: "Household", keywords: "home" },
-      { id: "family", label: "Family", keywords: "family finance shared" },
+      { id: "family", label: "Family sharing", keywords: "family finance shared share view only wife husband parents" },
       { id: "staff", label: "Staff salaries", keywords: "household staff maid driver" },
       { id: "society", label: "Society notices", keywords: "maintenance community" },
       { id: "reminders", label: "Service reminders", keywords: "auto reminders" },
@@ -75,6 +80,7 @@ export const MORE_GROUPS: MoreGroup[] = [
       { id: "documents", label: "Documents", keywords: "document vault files" },
       { id: "tax", label: "Tax assistant", keywords: "regime 80c" },
       { id: "itr-filing", label: "File income tax return", keywords: "itr autopilot" },
+      { id: "backup-file", label: "Backup file and new phone", keywords: "restore move transfer reinstall export import" },
       { id: "cloud-backup", label: "Cloud backup", keywords: "google drive restore" },
       { id: "data-safety", label: "Data safety and account", keywords: "delete account export" },
       { id: "security", label: "Security", keywords: "app lock biometric pin" },

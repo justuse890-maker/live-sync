@@ -19,3 +19,15 @@ describe("pickHomeAlert", () => {
     expect(pickHomeAlert({ ...none, overBudget: [{ category: "Food", over: 1 }, { category: "Fun", over: 2 }] })?.text).toBe("2 budgets are over");
   });
 });
+
+describe("unusual spending alert", () => {
+  const unusual = [{ category: "Food", percent: 60, extra: 1200 }];
+  it("shows last, and opens that category in Activity", () => {
+    expect(pickHomeAlert({ overdue: [], reviewCount: 0, overBudget: [], unusual })).toMatchObject({
+      kind: "unusual", target: "activity", category: "Food", text: "Food is 60% above usual · ₹1,200 more",
+    });
+  });
+  it("gives way to a blown budget", () => {
+    expect(pickHomeAlert({ overdue: [], reviewCount: 0, overBudget: [{ category: "Food", over: 500 }], unusual })?.kind).toBe("budget");
+  });
+});

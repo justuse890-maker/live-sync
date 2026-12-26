@@ -243,13 +243,17 @@ export const api = {
     void ensureLocalData(); // Run sync/migration in background without blocking UI
     return localList<T>(col);
   },
-  create: async <T>(col: string, item: Partial<T>): Promise<T> => {
+  create: async <T>(col: string, item: Partial<T>, options?: { confirmWrite?: boolean }): Promise<T> => {
     void ensureLocalData();
     // Items queued by older builds may still carry encrypted fields — decrypt
     // once so on-device data is always plain, readable by this device only.
+    const encrypted = Object.values(item).some(value =>
+      (Array.isArray(value) ? value : [value]).some(field => typeof field === "string" && field.startsWith("enc:"))
+    );
+    if (!encrypted) return localUpsert<any>(col, item, options) as Promise<T>;
     const userId = await getCurrentUserId();
     const clean = userId ? await decryptFields(col, item as any, userId).catch(() => item) : item;
-    return localUpsert<any>(col, clean as any) as Promise<T>;
+    return localUpsert<any>(col, clean as any, options) as Promise<T>;
   },
   remove: async (col: string, id: string) => {
     await localRemove(col, id);

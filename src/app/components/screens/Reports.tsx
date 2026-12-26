@@ -1,3 +1,4 @@
+import { Capacitor, registerPlugin } from "@capacitor/core";
 import { useState, useMemo } from "react";
 import {
   Bar,
@@ -77,6 +78,7 @@ export function Reports({ onBack, go }: { onBack: () => void; go?: (id: ScreenId
   const [range, setRange] = useState<RangeType>("Monthly");
   const { transactions, selectedMonth, setSelectedMonth } = useStore();
   const [showExportModal, setShowExportModal] = useState(false);
+  const [exportError, setExportError] = useState("");
 
   // Month navigation
   const handlePrevMonth = () => {
@@ -700,11 +702,19 @@ export function Reports({ onBack, go }: { onBack: () => void; go?: (id: ScreenId
               </div>
             </div>
 
+            {exportError && <p role="alert" className="text-sm text-red-700">{exportError}</p>}
             <div className="flex gap-2 pt-2">
               <button
-                onClick={() => {
-                  window.print();
-                  setShowExportModal(false);
+                onClick={async () => {
+                  setExportError("");
+                  if (!Capacitor.isNativePlatform()) { window.print(); return; }
+                  try {
+                    const printer = registerPlugin<{ print(options: { title: string; html: string }): Promise<void> }>("FinancialPrint");
+                    const rows = [["Income", inr(totalInflow)], ["Expenses", inr(totalOutflow)], ["Net cash flow", inr(netSavings)], ["Savings rate", `${savingsRate.toFixed(1)}%`], ["Transactions", String(activePeriodTx.length)], ["Categories", String(categoryData.length)]];
+                    const html = `<html><head><meta charset="utf-8"><style>body{font-family:sans-serif;padding:32px;color:#1e293b}h1{font-size:24px}table{border-collapse:collapse;width:100%}td{padding:12px;border-bottom:1px solid #ddd}td:last-child{text-align:right}</style></head><body><h1>Financial Summary</h1><p>${formatMonthName(selectedMonth)}</p><table>${rows.map(([label, value]) => `<tr><td>${label}</td><td>${value}</td></tr>`).join("")}</table></body></html>`;
+                    await printer.print({ title: "LiveSync Financial Summary", html });
+                    setShowExportModal(false);
+                  } catch { setExportError("Could not open Android printing. Please try again."); }
                 }}
                 className="flex-1 bg-primary text-primary-foreground font-bold py-2.5 rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-sm"
               >

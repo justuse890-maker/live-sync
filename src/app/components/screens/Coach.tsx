@@ -1,18 +1,22 @@
 import { useState, useRef, useEffect, useMemo } from "react";
 import { useNavigate } from "react-router";
-import { Send, Loader2, Lock, Settings2 } from "lucide-react";
-import { Header, Screen } from "../Shell";
+import { Send, Loader2, Lock, Settings2, X } from "lucide-react";
+import { Screen } from "../Shell";
+import { AnswerHeader, Line, TINT, WarmPage } from "../glass";
+import { draftsFromText, type Draft } from "../../lib/answers";
+import { applyRules } from "../../lib/categoryRules";
+import { inr } from "../types";
+import { todayISO } from "../../lib/dateUtils";
 import { useStore } from "../../store";
 import { buildAiContext } from "../../lib/aiPrivacy";
 import { aiReady, coachReply, loadAiConfig } from "../../lib/aiClient";
 import { AiError, providerInfo } from "../../lib/byok";
 import { answer, Mood, SUGGESTIONS } from "../../lib/sparrow";
 import { buildObligations } from "../../lib/obligations";
-import { Sparrow } from "../Sparrow";
 
-type Msg = { role: "user" | "assistant"; text: string; source?: "phone" | "ai" };
+type Msg = { role: "user" | "assistant"; text: string; source?: "phone" | "ai"; drafts?: Draft[]; status?: "saving" | "saved" | "failed" };
 
-const HELLO = "Hi, I'm Chiku. Ask me about your money — what happened last month, where it went, or whether you can afford something. I work it out from your own entries, right here on your phone.";
+const HELLO = "Hi, I'm Chiku. Tell me what you spent, like “chai 40 aur auto 210 cash”, and I'll list it for you to check. Or ask where your money went. Sums are worked out right here on your phone.";
 
 /**
  * Chiku the sparrow answers money questions.
@@ -21,7 +25,7 @@ const HELLO = "Hi, I'm Chiku. Ask me about your money — what happened last mon
  */
 export function Coach({ onBack }: { onBack?: () => void }) {
   const store = useStore();
-  const { transactions } = store;
+  const { transactions, addTransaction, categoryRules } = store;
   const navigate = useNavigate();
 
   const [msgs, setMsgs] = useState<Msg[]>([]);
@@ -50,6 +54,17 @@ export function Coach({ onBack }: { onBack?: () => void }) {
     const history: Msg[] = [...msgs, { role: "user", text: question }];
     setMsgs(history);
     setInput("");
+    // A sentence with amounts becomes entries to check. Nothing is saved until "Yes, save" is tapped.
+    const found = draftsFromText(question);
+    if (found) {
+      // Show the category the person chose for this payee before, which is what will be saved.
+      const drafts = found.map((d) => ({ ...d, category: applyRules({ id: "", ...d }, categoryRules).category }));
+      const sum = drafts.reduce((s, d) => s + d.amount, 0);
+      setMsgs((m) => [...m, { role: "assistant", text: `Got it. ${drafts.length === 1 ? "One entry" : `${drafts.length} entries`}, ${inr(sum)}. Check and save.`, drafts, source: "phone" }]);
+      setMood("happy");
+      return;
+    }
+
     setLoading(true);
     setMood("thinking");
 
@@ -81,15 +96,39 @@ export function Coach({ onBack }: { onBack?: () => void }) {
     }
   };
 
+  const patch = (index: number, change: Partial<Msg>) => setMsgs((m) => m.map((x, i) => (i === index ? { ...x, ...change } : x)));
+
+  const save = async (index: number, drafts: Draft[]) => {
+    patch(index, { status: "saving" });
+    let done = 0;
+    try {
+      for (const d of drafts) {
+        await addTransaction({
+          title: d.title, merchant: d.merchant, category: d.category, type: d.type, date: d.date,
+          amount: d.type === "income" ? d.amount : -d.amount,
+          payments: d.mode ? [{ mode: d.mode, amount: d.amount }] : undefined,
+          source: "chat",
+        }, { silent: true, confirmWrite: true });
+        done++;
+      }
+      patch(index, { status: "saved", drafts });
+    } catch {
+      // Keep only what did not save, so trying again cannot record anything twice.
+      patch(index, { status: "failed", drafts: drafts.slice(done) });
+    }
+  };
+
+  const remove = (index: number, drafts: Draft[], at: number) => patch(index, { drafts: drafts.filter((_, i) => i !== at) });
+
   return (
-    <>
-      <Header
-        title="Ask Chiku"
-        subtitle="Your money sparrow"
-        showBack={!!onBack}
+    <WarmPage tint={TINT.lilac}>
+      <AnswerHeader
+        title="Tell Chiku"
+        say="just say it, I'll list it"
+        mood={loading ? "thinking" : mood}
         onBack={onBack}
         right={
-          <button onClick={() => navigate("/ai-settings")} className="size-9 rounded-full hover:bg-muted flex items-center justify-center transition text-muted-foreground" title="AI settings" aria-label="AI settings">
+          <button onClick={() => navigate("/ai-settings")} className="glass grid size-11 shrink-0 place-items-center !rounded-full text-muted-foreground" title="AI settings" aria-label="AI settings">
             <Settings2 className="size-4" />
           </button>
         }
@@ -97,11 +136,8 @@ export function Coach({ onBack }: { onBack?: () => void }) {
 
       <Screen>
         <div className="px-5 pt-3 pb-40 space-y-3">
-          {/* Mascot + what it does with your data */}
-          <div className="flex items-end gap-3">
-            <Sparrow mood={loading ? "thinking" : mood} size={84} />
-            <div className="flex-1 bg-card border border-border/60 rounded-2xl rounded-bl-sm px-4 py-3 text-sm leading-relaxed">{HELLO}</div>
-          </div>
+          {/* What Chiku does */}
+          <div className="glass px-4 py-3 text-sm leading-relaxed">{HELLO}</div>
 
           <button onClick={() => connected && setShowPayload((v) => !v)} className="w-full text-left flex items-start gap-2 bg-emerald-50 border border-emerald-200/80 rounded-xl px-3 py-2">
             <Lock className="size-3.5 text-emerald-600 shrink-0 mt-0.5" />
@@ -126,6 +162,32 @@ export function Coach({ onBack }: { onBack?: () => void }) {
             <div key={i} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
               <div className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm whitespace-pre-wrap leading-relaxed ${m.role === "user" ? "bg-primary text-primary-foreground rounded-br-sm" : "bg-card border border-border/60 rounded-bl-sm"}`}>
                 {m.text}
+                {m.drafts && m.drafts.length > 0 && (
+                  <div className="mt-1 min-w-60">
+                    {m.drafts.map((d, at) => (
+                      <Line
+                        key={at}
+                        title={d.title}
+                        sub={`${d.category}${d.mode ? ` · ${d.mode === "upi" ? "UPI" : d.mode}` : ""}${d.date !== todayISO() ? ` · ${d.date}` : ""}${d.type === "income" ? " · money in" : ""}`}
+                        amount={inr(d.amount)}
+                        extra={(!m.status || m.status === "failed") && (
+                          <button type="button" onClick={() => remove(i, m.drafts!, at)} aria-label={`Leave out ${d.title}`} className="grid size-11 shrink-0 place-items-center rounded-full text-muted-foreground"><X className="size-4" /></button>
+                        )}
+                      />
+                    ))}
+                    {m.status === "saved" ? (
+                      <div role="status" className="mt-1 text-sm font-bold text-[#2F6B57]">Saved.</div>
+                    ) : (
+                      <>
+                        {m.status === "failed" && <div role="alert" className="mt-1 text-sm font-bold text-[#A3343B]">Could not save these. Try again.</div>}
+                        <div className="mt-2 flex gap-2">
+                          <button type="button" disabled={m.status === "saving"} onClick={() => save(i, m.drafts!)} className="min-h-11 flex-1 rounded-full bg-[#2F6B57] px-4 text-sm font-extrabold text-white disabled:opacity-50">{m.status === "saving" ? "Saving…" : "Yes, save"}</button>
+                          <button type="button" disabled={m.status === "saving"} onClick={() => { setInput(msgs[i - 1]?.text ?? ""); patch(i, { drafts: [], text: "Change it below and send again." }); }} className="min-h-11 rounded-full bg-[#3b1f33]/10 px-4 text-sm font-extrabold">Fix it</button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
                 {m.role === "assistant" && m.source && <div className="mt-1.5 text-[10px] text-muted-foreground">{m.source === "phone" ? "Worked out on your phone" : "From your own AI · general information, not advice"}</div>}
               </div>
             </div>
@@ -148,8 +210,8 @@ export function Coach({ onBack }: { onBack?: () => void }) {
             disabled={loading}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && !e.shiftKey && send(input)}
-            placeholder="Ask about your money…"
-            aria-label="Ask Chiku about your money"
+            placeholder="Spent 250 on lunch, or ask…"
+            aria-label="Tell Chiku what you spent, or ask about your money"
             className="flex-1 bg-transparent px-3 py-2 text-sm outline-none disabled:opacity-50"
           />
           <button onClick={() => send(input)} disabled={loading || !input.trim()} aria-label="Send" className="size-9 rounded-xl bg-primary text-primary-foreground flex items-center justify-center disabled:opacity-40">
@@ -157,6 +219,6 @@ export function Coach({ onBack }: { onBack?: () => void }) {
           </button>
         </div>
       </div>
-    </>
+    </WarmPage>
   );
 }

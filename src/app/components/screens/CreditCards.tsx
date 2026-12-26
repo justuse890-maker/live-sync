@@ -5,8 +5,6 @@ import {
   Pencil,
   Trash2,
   ShieldCheck,
-  CalendarDays,
-  AlertCircle,
   Wallet,
   Plane,
   Building2,
@@ -18,7 +16,6 @@ import {
   Loader2,
   Globe,
   Coins,
-  ShieldAlert,
   WalletCards,
   ChevronDown,
   CheckCircle2
@@ -139,22 +136,11 @@ const POPULAR_BANKS: { name: string; cards: string[] }[] = [
 type CardDraft = Omit<CreditCard, "id">;
 
 const emptyDraft = (): CardDraft => ({
-  bankName: "HDFC Bank",
-  cardName: "Regalia Gold",
+  bankName: "",
+  cardName: "",
   cardType: "credit",
-  network: "visa",
   last4Digits: "",
-  creditLimit: 250000,
-  statementDate: 15,
-  dueDate: 5,
-  expiryMonth: "12",
-  expiryYear: "28",
-  annualFee: 0,
-  isLifetimeFree: true,
-  rewardType: "points",
-  rewardRate: 3.3,
   color: CARD_THEMES[1].color,
-  notes: "",
 });
 
 export function CreditCards(_props: { onBack?: () => void }) {
@@ -250,6 +236,11 @@ export function CreditCards(_props: { onBack?: () => void }) {
                   card={card}
                   summary={summary}
                   rows={cycleRows(card.id, allTransactions, summary.cycleFrom)}
+                  previousRows={(() => {
+                    const end = new Date(`${summary.cycleFrom}T12:00:00`); end.setDate(end.getDate() - 1);
+                    const start = cardSummaries([card], [], [], end, { includeNonCredit: true })[0]?.cycleFrom;
+                    return start ? cycleRows(card.id, allTransactions, start, end) : [];
+                  })()}
                   onUpdate={updateCreditCard}
                   onEdit={() => beginEdit(card)}
                   onRemove={() => removeCreditCard(card.id)}
@@ -300,16 +291,19 @@ const limitTone = (pct: number) => (pct >= 75 ? "bg-destructive" : pct >= 30 ? "
 
 // ===================== ONE CARD =====================
 /** Bill first (what is due, when, and the two things you can do about it), then limit used, then spending. Everything else sits behind Details. */
-function CardTile({ card, summary, rows, onUpdate, onEdit, onRemove }: {
+function CardTile({ card, summary, rows, previousRows, onUpdate, onEdit, onRemove }: {
   card: CreditCard;
   summary: CardSummary;
   rows: Tx[];
+  previousRows: Tx[];
   onUpdate: (c: CreditCard) => Promise<void>;
   onEdit: () => void;
   onRemove: () => void;
 }) {
   const [details, setDetails] = useState(false);
   const [showAll, setShowAll] = useState(false);
+  const [cycle, setCycle] = useState<"current" | "previous">("current");
+  const displayedRows = cycle === "current" ? rows : previousRows;
   const [billOpen, setBillOpen] = useState(false);
   const [bill, setBill] = useState("");
   const [billError, setBillError] = useState("");
@@ -426,18 +420,20 @@ function CardTile({ card, summary, rows, onUpdate, onEdit, onRemove }: {
           )}
         </div>
 
-        {rows.length > 0 && (
+        <div className="flex gap-2" role="group" aria-label="Card billing cycle">{(["current", "previous"] as const).map(value => <button key={value} aria-pressed={cycle === value} onClick={() => { setCycle(value); setShowAll(false); }} className={`rounded-full px-3 py-2 text-xs font-semibold ${cycle === value ? "bg-primary text-white" : "bg-muted"}`}>{value === "current" ? "Current cycle" : "Last cycle"}</button>)}</div>
+        {displayedRows.length === 0 && <p className="text-xs text-muted-foreground">No recorded purchases in this cycle.</p>}
+        {displayedRows.length > 0 && (
           <div>
             <div className="divide-y divide-border">
-              {(showAll ? rows : rows.slice(0, 5)).map((t) => (
+              {(showAll ? displayedRows : displayedRows.slice(0, 5)).map((t) => (
                 <div key={t.id} className="flex items-center justify-between gap-3 py-2 text-[13px]">
                   <span className="min-w-0 truncate text-foreground">{t.merchant || t.title || t.category} <span className="text-xs text-muted-foreground">· {shortDate(String(t.date).slice(0, 10))}</span></span>
                   <span className="shrink-0 font-semibold text-foreground" style={{ fontVariantNumeric: "tabular-nums" }}>{inr(Math.abs(t.amount))}</span>
                 </div>
               ))}
             </div>
-            {rows.length > 5 && (
-              <button onClick={() => setShowAll((v) => !v)} className="mt-1 py-2 text-xs font-semibold text-foreground underline underline-offset-2">{showAll ? "Show fewer" : `Show all ${rows.length}`}</button>
+            {displayedRows.length > 5 && (
+              <button onClick={() => setShowAll((v) => !v)} className="mt-1 py-2 text-xs font-semibold text-foreground underline underline-offset-2">{showAll ? "Show fewer" : `Show all ${displayedRows.length}`}</button>
             )}
           </div>
         )}
@@ -493,6 +489,7 @@ function CardForm({
 
   useEffect(() => {
     if (open) {
+      setError(null);
       if (card) {
         setDraft({ ...card });
       } else {
@@ -522,8 +519,21 @@ function CardForm({
       setError("Please provide a card name or tier.");
       return;
     }
-    if (!draft.last4Digits || draft.last4Digits.length !== 4) {
-      setError("Please enter the 4 digits shown on the front/back of the card.");
+    if (!/^\d{4}$/.test(draft.last4Digits)) {
+      setError("Enter the last four digits of your card.");
+      return;
+    }
+
+    const statementDue = draft.statementDue === undefined || String(draft.statementDue) === "" ? undefined : Number(draft.statementDue);
+    const minDue = draft.minDue === undefined || String(draft.minDue) === "" ? undefined : Number(draft.minDue);
+    const dueDate = draft.dueDate ? Number(draft.dueDate) : undefined;
+    const statementChanged = statementDue !== card?.statementDue || minDue !== card?.minDue || dueDate !== card?.dueDate;
+    if (statementChanged && minDue !== undefined && (statementDue === undefined || minDue > statementDue)) {
+      setError("Enter the statement total. The minimum due must be at most that amount.");
+      return;
+    }
+    if (statementChanged && statementDue !== undefined && !dueDate) {
+      setError("Enter the payment due day so the statement is linked to the correct billing cycle.");
       return;
     }
 
@@ -535,12 +545,14 @@ function CardForm({
         bankName: draft.bankName.trim(),
         cardName: draft.cardName.trim(),
         last4Digits: draft.last4Digits.trim(),
-        creditLimit: draft.creditLimit ? Number(draft.creditLimit) : undefined,
+        creditLimit: draft.creditLimit !== undefined && String(draft.creditLimit) !== "" ? Number(draft.creditLimit) : undefined,
         statementDate: draft.statementDate ? Number(draft.statementDate) : undefined,
-        dueDate: draft.dueDate ? Number(draft.dueDate) : undefined,
-        statementDue: draft.statementDue ? Number(draft.statementDue) : undefined,
-        minDue: draft.statementDue && draft.minDue ? Number(draft.minDue) : undefined,
-        statementDueFor: draft.statementDue && draft.dueDate ? cardDueMonthKey(Number(draft.dueDate), new Date(), draft.statementPaidFor) : undefined,
+        dueDate,
+        statementDue,
+        minDue,
+        statementDueFor: statementDue !== undefined && dueDate
+          ? (statementChanged ? cardDueMonthKey(dueDate, new Date(), draft.statementPaidFor) : card?.statementDueFor)
+          : undefined,
         annualFee: draft.annualFee ? Number(draft.annualFee) : 0,
         rewardRate: draft.rewardRate ? Number(draft.rewardRate) : undefined,
         notes: draft.notes ? draft.notes.trim() : undefined,
@@ -559,6 +571,7 @@ function CardForm({
       className="fixed inset-0 z-[300] flex items-end justify-center"
       role="dialog"
       aria-modal="true"
+      aria-labelledby="card-form-title"
       onClick={() => !saving && onOpenChange(false)}
     >
       <div className="absolute inset-0 bg-black/60 backdrop-blur-xs animate-in fade-in" />
@@ -566,415 +579,231 @@ function CardForm({
         onClick={(e) => e.stopPropagation()}
         className="relative z-10 w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-t-3xl bg-card p-5 pb-10 shadow-2xl animate-in slide-in-from-bottom duration-200 space-y-4"
       >
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-border/70 pb-3">
-          <div>
-            <div className="font-display text-lg font-black text-foreground">
-              {card ? "Edit Card Details" : "Add New Card to Desk"}
-            </div>
-            <div className="text-xs text-muted-foreground mt-0.5">
-              Define credit, debit, forex, RuPay or corporate cards
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => onOpenChange(false)}
-            disabled={saving}
-            className="size-8 rounded-full bg-muted text-muted-foreground flex items-center justify-center hover:bg-muted/80"
-          >
-            <X className="size-4" />
+        <div className="flex items-center justify-between gap-3">
+          <h2 id="card-form-title" className="text-xl font-bold">{card ? "Edit card" : "Add card"}</h2>
+          <button type="button" aria-label="Close card form" onClick={() => onOpenChange(false)} disabled={saving} className="grid size-11 place-items-center rounded-full bg-muted">
+            <X className="size-4" aria-hidden />
           </button>
         </div>
 
-        {/* Live Card Preview */}
-        <div
-          className="rounded-2xl p-4 text-white shadow-md relative overflow-hidden"
-          style={{ background: `linear-gradient(135deg, ${draft.color || "#4338CA"} 0%, #0F172A 100%)` }}
-        >
-          <div className="flex justify-between items-start">
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-white/70 font-bold">
-                {draft.bankName || "Bank Name"}
-              </div>
-              <div className="font-display font-bold text-base text-white">
-                {draft.cardName || "Card Tier / Name"}
-              </div>
-            </div>
-            <span className="px-2 py-0.5 rounded-full text-[9px] font-extrabold uppercase bg-white/20 border border-white/20">
-              {CARD_TYPES.find(t => t.id === draft.cardType)?.label || "Credit"}
-            </span>
+        <form onSubmit={submit} className="space-y-4" onInvalid={(event) => {
+          const section = (event.target as HTMLElement).closest("details");
+          if (section) section.open = true;
+        }}>
+          <Field label="Bank or issuer">
+            <Input required list="card-bank-options" value={draft.bankName} onChange={(e) => change("bankName", e.target.value)} placeholder="e.g. HDFC Bank" />
+          </Field>
+          <datalist id="card-bank-options">
+            {POPULAR_BANKS.map((bank) => <option key={bank.name} value={bank.name} />)}
+          </datalist>
+
+          <Field label="Card name">
+            <Input required list="card-name-options" value={draft.cardName} onChange={(e) => change("cardName", e.target.value)} placeholder="e.g. Regalia Gold" />
+          </Field>
+          <datalist id="card-name-options">
+            {selectedBankObj?.cards.map((name) => <option key={name} value={name} />)}
+          </datalist>
+
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Card type">
+              <select value={draft.cardType || "credit"} onChange={(e) => change("cardType", e.target.value)} className="h-10 w-full rounded-md border border-input bg-background px-2 text-sm">
+                {CARD_TYPES.map((type) => <option key={type.id} value={type.id}>{type.label}</option>)}
+              </select>
+            </Field>
+            <Field label="Last four digits">
+              <Input required pattern="[0-9]{4}" maxLength={4} inputMode="numeric" value={draft.last4Digits} onChange={(e) => change("last4Digits", e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="e.g. 4321" />
+            </Field>
           </div>
 
-          <div className="flex justify-between items-end mt-6">
-            <div className="font-mono tracking-[0.2em] text-xs text-white/90 font-bold">
-              •••• •••• •••• {draft.last4Digits || "XXXX"}
-            </div>
-            <div className="text-[10px] uppercase font-bold text-white/80">
-              {CARD_NETWORKS.find(n => n.id === draft.network)?.label || "Visa"}
-            </div>
-          </div>
-        </div>
-
-        {/* Form Fields */}
-        <form onSubmit={submit} className="space-y-4">
-          
-          {/* Card Category / Type Selector */}
-          <div>
-            <label className="block text-xs font-bold text-muted-foreground mb-1.5">
-              1. Card Category &amp; Purpose
-            </label>
-            <div className="grid grid-cols-3 gap-2">
-              {CARD_TYPES.map((t) => {
-                const Icon = t.icon;
-                const isSelected = (draft.cardType || "credit") === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => change("cardType", t.id)}
-                    className={`p-2.5 rounded-xl border text-left flex flex-col justify-between transition ${
-                      isSelected
-                        ? "border-indigo-600 bg-indigo-50/50 text-indigo-950 font-bold shadow-xs"
-                        : "border-border bg-card text-muted-foreground hover:bg-muted/50"
-                    }`}
-                  >
-                    <Icon className={`size-4 mb-1 ${isSelected ? "text-indigo-600" : "text-muted-foreground"}`} />
-                    <span className="text-[11px] leading-tight font-semibold">{t.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Card Network Selector */}
-          <div>
-            <label className="block text-xs font-bold text-muted-foreground mb-1.5">
-              2. Card Payment Network
-            </label>
-            <div className="flex gap-2 flex-wrap">
-              {CARD_NETWORKS.map((net) => {
-                const isSelected = (draft.network || "visa") === net.id;
-                return (
-                  <button
-                    key={net.id}
-                    type="button"
-                    onClick={() => change("network", net.id)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
-                      isSelected
-                        ? "border-indigo-600 bg-indigo-600 text-white shadow-xs"
-                        : "border-border bg-card text-muted-foreground hover:bg-muted"
-                    }`}
-                  >
-                    {net.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Quick Bank Presets */}
-          <div>
-            <div className="flex justify-between items-center mb-1.5">
-              <label className="text-xs font-bold text-muted-foreground">
-                3. Issuing Bank / FinTech
-              </label>
-              <span className="text-[10px] text-indigo-600 font-semibold">Tap to select preset</span>
-            </div>
-            <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
-              {POPULAR_BANKS.map((b) => (
-                <button
-                  key={b.name}
-                  type="button"
-                  onClick={() => {
-                    change("bankName", b.name);
-                    if (b.cards.length > 0 && !b.cards.includes(draft.cardName)) {
-                      change("cardName", b.cards[0]);
-                    }
-                  }}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap border transition ${
-                    draft.bankName === b.name
-                      ? "border-indigo-600 bg-indigo-50 text-indigo-700 font-bold"
-                      : "border-border bg-card text-muted-foreground hover:bg-muted"
-                  }`}
-                >
-                  {b.name}
-                </button>
-              ))}
-            </div>
-
-            <div className="grid grid-cols-2 gap-3 mt-2">
-              <Field label="Bank / Institution Name">
-                <Input
-                  required
-                  value={draft.bankName}
-                  onChange={(e) => change("bankName", e.target.value)}
-                  placeholder="e.g. HDFC Bank, SBI, ICICI"
-                  className="rounded-xl"
-                />
+          <details className="rounded-xl border border-border px-3">
+            <summary className="cursor-pointer py-3 text-sm font-semibold">Limits and billing <span className="font-normal text-muted-foreground">· optional</span></summary>
+            <div className="space-y-3 pb-3">
+              <Field label={isCreditOrCorporate ? "Credit limit (₹)" : "Spending limit (₹)"}>
+                <Input type="number" min="0" step="0.01" inputMode="decimal" value={draft.creditLimit ?? ""} onChange={(e) => change("creditLimit", e.target.value)} />
               </Field>
-
-              <Field label="Card Model / Tier">
-                <Input
-                  required
-                  value={draft.cardName}
-                  onChange={(e) => change("cardName", e.target.value)}
-                  placeholder="e.g. Infinia, Amazon Pay, Sapphiro"
-                  className="rounded-xl"
-                />
-              </Field>
-            </div>
-
-            {/* Popular Card Model Suggestions */}
-            {selectedBankObj && selectedBankObj.cards.length > 0 && (
-              <div className="mt-2">
-                <div className="text-[10px] text-muted-foreground mb-1">Popular {selectedBankObj.name} cards:</div>
-                <div className="flex gap-1.5 flex-wrap">
-                  {selectedBankObj.cards.map((cName) => (
-                    <button
-                      key={cName}
-                      type="button"
-                      onClick={() => change("cardName", cName)}
-                      className={`text-[11px] px-2 py-0.5 rounded-md border transition ${
-                        draft.cardName === cName
-                          ? "border-indigo-500 bg-indigo-50 text-indigo-700 font-bold"
-                          : "border-border/60 bg-muted/40 text-muted-foreground hover:bg-muted"
-                      }`}
-                    >
-                      {cName}
-                    </button>
-                  ))}
+              {isCreditOrCorporate && (
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="Statement Date (Day of Month)">
+                    <Input
+                      min="1"
+                      max="31"
+                      type="number"
+                      value={draft.statementDate || ""}
+                      onChange={(e) => change("statementDate", e.target.value)}
+                      placeholder="Day 1 to 31"
+                      className="rounded-xl"
+                    />
+                  </Field>
+  
+                  <Field label="Payment Due Day (Day of Month)">
+                    <Input
+                      min="1"
+                      max="31"
+                      type="number"
+                      value={draft.dueDate || ""}
+                      onChange={(e) => change("dueDate", e.target.value)}
+                      placeholder="Day 1 to 31"
+                      className="rounded-xl"
+                    />
+                  </Field>
+  
+                  <Field label="Latest statement: total due (₹)">
+                    <Input
+                      min="0"
+                      type="number"
+                      inputMode="decimal"
+                      step="0.01"
+                      value={draft.statementDue ?? ""}
+                      onChange={(e) => change("statementDue", e.target.value)}
+                      placeholder="From your statement"
+                      className="rounded-xl"
+                    />
+                  </Field>
+  
+                  <Field label="Latest statement: minimum due (₹)">
+                    <Input
+                      min="0"
+                      type="number"
+                      inputMode="decimal"
+                      step="0.01"
+                      value={draft.minDue ?? ""}
+                      onChange={(e) => change("minDue", e.target.value)}
+                      placeholder="Optional"
+                      className="rounded-xl"
+                    />
+                  </Field>
                 </div>
-              </div>
-            )}
-          </div>
-
-          {/* Last 4 Digits & Limits */}
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="Last 4 Digits (on card)">
-              <Input
-                required
-                maxLength={4}
-                inputMode="numeric"
-                value={draft.last4Digits}
-                onChange={(e) => change("last4Digits", e.target.value.replace(/\D/g, "").slice(0, 4))}
-                placeholder="e.g. 4321"
-                className="rounded-xl font-mono tracking-widest text-center font-bold text-base"
-              />
-            </Field>
-
-            <Field label={isCreditOrCorporate ? "Total Credit Limit (₹)" : "Daily / Spend Limit (₹, Optional)"}>
-              <Input
-                type="number"
-                inputMode="numeric"
-                value={draft.creditLimit || ""}
-                onChange={(e) => change("creditLimit", e.target.value)}
-                placeholder={isCreditOrCorporate ? "e.g. 300000" : "Optional limit"}
-                className="rounded-xl font-semibold"
-              />
-            </Field>
-          </div>
-
-          {/* Expiry Date (MM/YY) */}
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="Expiry Month (MM)">
-              <Input
-                maxLength={2}
-                inputMode="numeric"
-                value={draft.expiryMonth || ""}
-                onChange={(e) => change("expiryMonth", e.target.value.replace(/\D/g, "").slice(0, 2))}
-                placeholder="MM (e.g. 08)"
-                className="rounded-xl text-center"
-              />
-            </Field>
-
-            <Field label="Expiry Year (YY)">
-              <Input
-                maxLength={2}
-                inputMode="numeric"
-                value={draft.expiryYear || ""}
-                onChange={(e) => change("expiryYear", e.target.value.replace(/\D/g, "").slice(0, 2))}
-                placeholder="YY (e.g. 29)"
-                className="rounded-xl text-center"
-              />
-            </Field>
-          </div>
-
-          {/* Statement & Due Dates (Only for Credit / Corporate cards) */}
-          {isCreditOrCorporate && (
-            <div className="bg-muted/40 rounded-2xl p-3 border border-border/60 space-y-3">
-              <div className="text-xs font-bold text-foreground flex items-center gap-1.5">
-                <CalendarDays className="size-4 text-indigo-600" /> Billing Cycle &amp; Due Date Reminders
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <Field label="Statement Date (Day of Month)">
-                  <Input
-                    min="1"
-                    max="31"
-                    type="number"
-                    value={draft.statementDate || ""}
-                    onChange={(e) => change("statementDate", e.target.value)}
-                    placeholder="Day 1 to 31"
-                    className="rounded-xl"
-                  />
-                </Field>
-
-                <Field label="Payment Due Day (Day of Month)">
-                  <Input
-                    min="1"
-                    max="31"
-                    type="number"
-                    value={draft.dueDate || ""}
-                    onChange={(e) => change("dueDate", e.target.value)}
-                    placeholder="Day 1 to 31"
-                    className="rounded-xl"
-                  />
-                </Field>
-
-                <Field label="Latest statement: total due (₹)">
-                  <Input
-                    min="0"
-                    type="number"
-                    inputMode="decimal"
-                    value={draft.statementDue || ""}
-                    onChange={(e) => change("statementDue", e.target.value)}
-                    placeholder="From your statement"
-                    className="rounded-xl"
-                  />
-                </Field>
-
-                <Field label="Latest statement: minimum due (₹)">
-                  <Input
-                    min="0"
-                    type="number"
-                    inputMode="decimal"
-                    value={draft.minDue || ""}
-                    onChange={(e) => change("minDue", e.target.value)}
-                    placeholder="Optional"
-                    className="rounded-xl"
-                  />
-                </Field>
-              </div>
+              )}
             </div>
-          )}
+          </details>
 
-          {/* Rewards & Lifetime Free */}
-          <div className="bg-muted/40 rounded-2xl p-3 border border-border/60 space-y-3">
-            <div className="flex justify-between items-center">
-              <span className="text-xs font-bold text-foreground">Is this Lifetime Free (LTF)?</span>
-              <button
-                type="button"
-                onClick={() => change("isLifetimeFree", !draft.isLifetimeFree)}
-                className={`px-3 py-1 rounded-full text-xs font-bold transition ${
-                  draft.isLifetimeFree
-                    ? "bg-amber-500 text-white shadow-xs"
-                    : "bg-muted text-muted-foreground border border-border"
-                }`}
-              >
-                {draft.isLifetimeFree ? "👑 Yes, LTF" : "No, Has Annual Fee"}
-              </button>
-            </div>
-
-            {!draft.isLifetimeFree && (
-              <Field label="Annual Fee (₹)">
-                <Input
-                  type="number"
-                  value={draft.annualFee || ""}
-                  onChange={(e) => change("annualFee", e.target.value)}
-                  placeholder="e.g. 1500"
-                  className="rounded-xl"
-                />
-              </Field>
-            )}
-
-            <div className="grid grid-cols-2 gap-3 pt-1">
-              <Field label="Reward Type">
-                <select
-                  value={draft.rewardType || "points"}
-                  onChange={(e) => change("rewardType", e.target.value)}
-                  className="w-full h-10 rounded-xl border border-input bg-background px-3 py-2 text-xs font-semibold outline-none"
-                >
-                  <option value="cashback">Cashback (%)</option>
-                  <option value="points">Reward Points</option>
-                  <option value="miles">Air Miles / Vistara</option>
-                  <option value="fuel">Fuel Surcharge Waiver</option>
-                  <option value="none">No Specific Rewards</option>
+          <details className="rounded-xl border border-border px-3">
+            <summary className="cursor-pointer py-3 text-sm font-semibold">Card details and rewards <span className="font-normal text-muted-foreground">· optional</span></summary>
+            <div className="space-y-3 pb-3">
+              <Field label="Payment network">
+                <select value={draft.network ?? ""} onChange={(e) => change("network", e.target.value || undefined)} className="h-10 w-full rounded-md border border-input bg-background px-2 text-sm">
+                  <option value="">Select network</option>
+                  {CARD_NETWORKS.map((network) => <option key={network.id} value={network.id}>{network.label}</option>)}
                 </select>
               </Field>
+              {/* Expiry Date (MM/YY) */}
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Expiry Month (MM)">
+                  <Input
+                    maxLength={2}
+                    inputMode="numeric"
+                    value={draft.expiryMonth || ""}
+                    onChange={(e) => change("expiryMonth", e.target.value.replace(/\D/g, "").slice(0, 2))}
+                    placeholder="MM (e.g. 08)"
+                    className="rounded-xl text-center"
+                  />
+                </Field>
 
-              <Field label="Reward Rate (% or multiplier)">
+                <Field label="Expiry Year (YY)">
+                  <Input
+                    maxLength={2}
+                    inputMode="numeric"
+                    value={draft.expiryYear || ""}
+                    onChange={(e) => change("expiryYear", e.target.value.replace(/\D/g, "").slice(0, 2))}
+                    placeholder="YY (e.g. 29)"
+                    className="rounded-xl text-center"
+                  />
+                </Field>
+              </div>
+
+
+              {/* Rewards & Lifetime Free */}
+              <div className="bg-muted/40 rounded-2xl p-3 border border-border/60 space-y-3">
+                <label className="flex min-h-10 items-center gap-2 text-sm">
+                  <input type="checkbox" checked={!!draft.isLifetimeFree} onChange={(e) => change("isLifetimeFree", e.target.checked)} />
+                  Lifetime free
+                </label>
+
+                {!draft.isLifetimeFree && (
+                  <Field label="Annual Fee (₹)">
+                    <Input
+                      type="number"
+                      min="0" step="0.01" value={draft.annualFee ?? ""}
+                      onChange={(e) => change("annualFee", e.target.value)}
+                      placeholder="e.g. 1500"
+                      className="rounded-xl"
+                    />
+                  </Field>
+                )}
+
+                <div className="grid grid-cols-2 gap-3 pt-1">
+                  <Field label="Reward Type">
+                    <select
+                      value={draft.rewardType ?? ""}
+                      onChange={(e) => change("rewardType", e.target.value || undefined)}
+                      className="w-full h-10 rounded-xl border border-input bg-background px-3 py-2 text-xs font-semibold outline-none"
+                    >
+                      <option value="">Select reward type</option>
+                      <option value="cashback">Cashback (%)</option>
+                      <option value="points">Reward Points</option>
+                      <option value="miles">Air Miles / Vistara</option>
+                      <option value="fuel">Fuel Surcharge Waiver</option>
+                      <option value="none">No Specific Rewards</option>
+                    </select>
+                  </Field>
+
+                  <Field label="Reward Rate (% or multiplier)">
+                    <Input
+                      type="number"
+                      min="0" step="any"
+                      value={draft.rewardRate || ""}
+                      onChange={(e) => change("rewardRate", e.target.value)}
+                      placeholder="e.g. 3.3"
+                      className="rounded-xl"
+                    />
+                  </Field>
+                </div>
+              </div>
+
+              {/* Theme Color Picker */}
+              <div>
+                <label className="block text-xs font-bold text-muted-foreground mb-1.5">
+                  Card Color Skin
+                </label>
+                <div className="flex gap-2 flex-wrap">
+                  {CARD_THEMES.map((theme) => {
+                    const isSelected = draft.color === theme.color;
+                    return (
+                      <button
+                        key={theme.id}
+                        type="button"
+                        onClick={() => change("color", theme.color)}
+                        className={`size-8 rounded-full transition-transform border-2 ${
+                          isSelected ? "border-foreground scale-110 shadow-md" : "border-transparent"
+                        }`}
+                        style={{ background: theme.color }}
+                        title={theme.label}
+                        aria-label={theme.label}
+                        aria-pressed={isSelected}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Notes / Lounge Perks */}
+              <Field label="Notes, Lounge Access, Milestone Waivers (Optional)">
                 <Input
-                  type="number"
-                  step="0.1"
-                  value={draft.rewardRate || ""}
-                  onChange={(e) => change("rewardRate", e.target.value)}
-                  placeholder="e.g. 3.3"
-                  className="rounded-xl"
+                  value={draft.notes || ""}
+                  onChange={(e) => change("notes", e.target.value)}
+                  placeholder="e.g. 4 complimentary lounge visits/quarter, waive fee on ₹3L spend"
+                  className="rounded-xl text-xs"
                 />
               </Field>
+
             </div>
-          </div>
+          </details>
 
-          {/* Theme Color Picker */}
-          <div>
-            <label className="block text-xs font-bold text-muted-foreground mb-1.5">
-              Card Color Skin
-            </label>
-            <div className="flex gap-2 flex-wrap">
-              {CARD_THEMES.map((theme) => {
-                const isSelected = draft.color === theme.color;
-                return (
-                  <button
-                    key={theme.id}
-                    type="button"
-                    onClick={() => change("color", theme.color)}
-                    className={`size-8 rounded-full transition-transform border-2 ${
-                      isSelected ? "border-foreground scale-110 shadow-md" : "border-transparent"
-                    }`}
-                    style={{ background: theme.color }}
-                    title={theme.label}
-                  />
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Notes / Lounge Perks */}
-          <Field label="Notes, Lounge Access, Milestone Waivers (Optional)">
-            <Input
-              value={draft.notes || ""}
-              onChange={(e) => change("notes", e.target.value)}
-              placeholder="e.g. 4 complimentary lounge visits/quarter, waive fee on ₹3L spend"
-              className="rounded-xl text-xs"
-            />
-          </Field>
-
-          {/* Safety Notice */}
-          <div className="rounded-xl bg-amber-500/10 border border-amber-500/20 p-3 text-[11px] text-amber-900 dark:text-amber-300 flex items-start gap-2">
-            <AlertCircle className="size-4 shrink-0 text-amber-600 mt-0.5" />
-            <span>
-              <strong>Security reminder:</strong> Never enter your full 16-digit card number, CVV code, ATM PIN, or Netbanking passwords.
-            </span>
-          </div>
-
-          {error && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700 flex items-center gap-2">
-              <ShieldAlert className="size-4 shrink-0" /> {error}
-            </div>
-          )}
-
-          {/* Submit Button */}
-          <Button
-            type="submit"
-            disabled={saving}
-            className="w-full rounded-2xl py-6 text-sm font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-md shadow-indigo-600/20"
-          >
-            {saving ? (
-              <span className="flex items-center gap-2">
-                <Loader2 className="size-4 animate-spin" /> Saving Card to Desk...
-              </span>
-            ) : (
-              card ? "Save Card Changes" : "Add Card to Desk"
-            )}
+          <p className="text-xs text-muted-foreground">Use only the last four digits. Keep your full card number, CVV and PIN private.</p>
+          {error && <p role="alert" className="rounded-xl bg-destructive/10 p-3 text-sm text-destructive">{error}</p>}
+          <Button type="submit" disabled={saving} className="min-h-11 w-full rounded-xl">
+            {saving && <Loader2 className="size-4 animate-spin" aria-hidden />}
+            {saving ? "Saving…" : card ? "Save changes" : "Add card"}
           </Button>
         </form>
       </div>

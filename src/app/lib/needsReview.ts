@@ -12,9 +12,10 @@
 import { MAX_TRANSACTION_AMOUNT } from "./currencyUtils";
 import { normKey, safeText } from "./safeText";
 
-export type ReviewReason = "odd_amount" | "odd_text" | "possible_duplicate" | "future_date" | "no_category";
+export type ReviewReason = "odd_amount" | "odd_text" | "possible_duplicate" | "future_date" | "no_category" | "refund_unlinked";
 
 export const REVIEW_REASON_TEXT: Record<ReviewReason, string> = {
+  refund_unlinked: "Refund not linked to a purchase",
   odd_amount: "Amount looks too large",
   odd_text: "Name is only numbers",
   possible_duplicate: "Looks like a duplicate",
@@ -25,7 +26,7 @@ export const REVIEW_REASON_TEXT: Record<ReviewReason, string> = {
 type Row = { id: string; type: string; amount: number; date: string; title?: unknown; merchant?: unknown; category?: string; isTransfer?: boolean };
 export type ReviewItem<T extends Row = Row> = { tx: T; reasons: ReviewReason[] };
 
-const WEIGHT: Record<ReviewReason, number> = { odd_amount: 5, odd_text: 4, future_date: 3, possible_duplicate: 2, no_category: 1 };
+const WEIGHT: Record<ReviewReason, number> = { refund_unlinked: 3, odd_amount: 5, odd_text: 4, future_date: 3, possible_duplicate: 2, no_category: 1 };
 const DIGITS_ONLY = /^[\d\s.,-]+$/;
 
 export function needsReview<T extends Row>(txs: T[], { now = new Date(), dismissed = new Set<string>(), limit }: { now?: Date; dismissed?: Set<string>; limit?: number } = {}): Array<ReviewItem<T>> {

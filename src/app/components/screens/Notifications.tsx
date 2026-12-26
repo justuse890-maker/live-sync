@@ -49,7 +49,7 @@ export function Notifications({ onBack }: { onBack: () => void }) {
     tap();
     const p = await requestNotificationPermission();
     setPerm(p);
-    if (p === "granted") feedback({ kind: "success", title: "Notifications on", subtitle: "You'll be reminded before every bill" });
+    if (p === "granted") feedback({ kind: "success", title: "Notifications on", subtitle: "Upcoming reminders can be scheduled on this device" });
   };
 
   const sendTest = async () => {
@@ -118,7 +118,7 @@ export function Notifications({ onBack }: { onBack: () => void }) {
           ) : (
             <div className="rounded-2xl p-3 bg-emerald-50 border border-emerald-200/70 flex items-center gap-3">
               <BellRing className="size-4 text-emerald-700" />
-              <div className="flex-1 text-xs font-semibold text-emerald-800">Reminders are on. Scheduled on this device — nothing is sent to a server.</div>
+              <div className="flex-1 text-xs font-semibold text-emerald-800">{remOn ? "Reminders are enabled on this device." : "Reminders are paused in the settings below."}</div>
               <button onClick={sendTest} className="text-[11px] font-bold text-emerald-800 flex items-center gap-1 bg-white border border-emerald-200 rounded-full px-2.5 py-1 active:scale-95">
                 <Send className="size-3" /> Test
               </button>
