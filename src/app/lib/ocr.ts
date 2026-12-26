@@ -11,6 +11,7 @@
  * so every scan ended in "Couldn't read this image".
  */
 import { createWorker, OEM, PSM, type Worker } from "tesseract.js";
+import { detectGzip } from "./ocrAssets";
 
 /** WebAssembly SIMD support check (same probe module as wasm-feature-detect). */
 const simd = async () => {
@@ -45,11 +46,12 @@ async function getWorker(lang: OcrLang): Promise<Worker> {
 
   const hasSimd = await simd().catch(() => false);
   const root = base();
+  const gzip = await detectGzip(`${root}/ocr/lang`, lang);
   worker = await createWorker(lang.split("+"), OEM.LSTM_ONLY, {
     workerPath: `${root}/ocr/worker.min.js`,
     corePath: `${root}/ocr/core/${hasSimd ? "tesseract-core-simd-lstm.wasm.js" : "tesseract-core-lstm.wasm.js"}`,
     langPath: `${root}/ocr/lang`,
-    gzip: true,
+    gzip,
     logger: (m: { status: string; progress: number }) => {
       progressCb?.({ stage: STAGES[m.status] ?? "Working…", pct: Math.round((m.progress || 0) * 100) });
     },

@@ -11,6 +11,8 @@ import { parseUtterance, parseScan, SCAN_DOC_LABEL, type CapturedTx } from "../l
 import { preprocess, recognize, type OcrLang } from "../lib/ocr";
 import { useVoiceLang } from "../lib/voiceLangs";
 import { VoiceLangPicker } from "./VoiceLangPicker";
+import { explainNativeSpeechError, explainSilentStop, explainSpeechError } from "../lib/voiceErrors";
+import { Capacitor } from "@capacitor/core";
 
 type Mode = "voice" | "scan";
 
@@ -19,9 +21,15 @@ export function CaptureVoiceScan({ mode, onClose }: { mode: Mode; onClose: () =>
   const [drafts, setDrafts] = useState<CapturedTx[]>([]);
   const [transcript, setTranscript] = useState("");
   const [savingAll, setSavingAll] = useState(false);
+  const [saveError, setSaveError] = useState("");
 
   const commitAll = async () => {
     if (drafts.length === 0 || savingAll) return;
+    if (drafts.some((draft) => !(draft.amount > 0) || (draft.items ?? []).some((item) => !item.name.trim() || item.price == null || item.price < 0 || !item.qty || item.qty <= 0))) {
+      setSaveError("Enter a valid total and check every item's name, quantity and line total.");
+      return;
+    }
+    setSaveError("");
     setSavingAll(true);
     try {
       for (const d of drafts) {
@@ -34,9 +42,13 @@ export function CaptureVoiceScan({ mode, onClose }: { mode: Mode; onClose: () =>
           merchant: d.merchant ? d.merchant.trim() : undefined,
           notes: (d.notes || transcript || "").trim() || undefined,
           source: mode,
-        });
+          receiptItems: mode === "scan" ? d.items?.filter((item) => item.name.trim() && item.price != null && item.price >= 0) : undefined,
+        }, { confirmWrite: true });
+        setDrafts((remaining) => remaining.slice(1));
       }
       onClose();
+    } catch {
+      setSaveError("Could not save. Your remaining entries are still here; try again.");
     } finally {
       setSavingAll(false);
     }
@@ -69,6 +81,7 @@ export function CaptureVoiceScan({ mode, onClose }: { mode: Mode; onClose: () =>
               />
             ))}
           </div>
+          {saveError && <p role="alert" className="mb-3 rounded-xl bg-destructive/10 p-3 text-sm text-destructive">{saveError}</p>}
           <button
             onClick={commitAll}
             disabled={savingAll}
@@ -90,10 +103,19 @@ function VoicePanel({ onTranscript, transcript }: { onTranscript: (t: string) =>
   const [listening, setListening] = useState(false);
   const [supported, setSupported] = useState(true);
   const [partial, setPartial] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
   const [lang, setLang] = useVoiceLang();
   const recRef = useRef<any>(null);
+  // Inside the Android app the web view has no working Web Speech API, so the phone's own recogniser is used through a
+  // small MIT-licensed plugin. In a normal browser the Web Speech API is still used.
+  const native = Capacitor.isNativePlatform();
+  const transcriptRef = useRef(transcript);
+  transcriptRef.current = transcript;
+  const finalRef = useRef(onTranscript);
+  finalRef.current = onTranscript;
 
   useEffect(() => {
+    if (native) return;
     const W: any = typeof window !== "undefined" ? window : {};
     const SR = W.SpeechRecognition || W.webkitSpeechRecognition;
     if (!SR) { setSupported(false); return; }
@@ -110,7 +132,7 @@ function VoicePanel({ onTranscript, transcript }: { onTranscript: (t: string) =>
       if (finalT) onTranscript((transcript ? transcript + " " : "") + finalT.trim());
       setPartial(interim);
     };
-    r.onerror = () => setListening(false);
+    r.onerror = (ev: any) => { setListening(false); setProblem(explainSpeechError(ev?.error)); };
     r.onend = () => setListening(false);
     recRef.current = r;
     return () => { try { r.stop(); } catch {} };
@@ -118,10 +140,47 @@ function VoicePanel({ onTranscript, transcript }: { onTranscript: (t: string) =>
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lang]);
 
-  const toggle = () => {
+  const toggleNative = async () => {
+    const { SpeechRecognition } = await import("@capacitor-community/speech-recognition");
+    if (listening) { try { await SpeechRecognition.stop(); } catch {} return; }
+    setProblem(null);
+    try {
+      const avail = await SpeechRecognition.available();
+      if (!avail.available) { setProblem("Speech recognition isn't available on this phone. Use the Manual tab instead."); return; }
+      let perm = await SpeechRecognition.checkPermissions();
+      if (perm.speechRecognition !== "granted") perm = await SpeechRecognition.requestPermissions();
+      if (perm.speechRecognition !== "granted") { setProblem(explainSpeechError("not-allowed")); return; }
+      await SpeechRecognition.removeAllListeners();
+      setPartial(""); setListening(true);
+      // Live partial text is off on purpose: with it on, Google's recogniser switches to its offline dictation engine,
+      // which fails on phones without that language's offline pack (error 13). Without it the normal recogniser is used
+      // and the result arrives when the user stops speaking.
+      const res = await SpeechRecognition.start({ language: lang, maxResults: 1, partialResults: false, popup: false });
+      setListening(false);
+      const heard = res?.matches?.[0]?.trim();
+      if (heard) finalRef.current((transcriptRef.current ? transcriptRef.current + " " : "") + heard);
+      else setProblem(explainSilentStop());
+    } catch (e) {
+      setListening(false);
+      setProblem(explainNativeSpeechError(e));
+    }
+  };
+
+  const toggle = async () => {
+    if (native) return toggleNative();
     const r = recRef.current; if (!r) return;
-    if (listening) { r.stop(); setListening(false); }
-    else { try { r.start(); setListening(true); setPartial(""); } catch {} }
+    if (listening) { r.stop(); setListening(false); return; }
+    setProblem(null);
+    // Ask for the microphone first. The phone shows its own permission prompt the first time; without it the
+    // recogniser fails straight away with "not-allowed".
+    try {
+      const stream = await navigator.mediaDevices?.getUserMedia?.({ audio: true });
+      stream?.getTracks().forEach((t) => t.stop());
+    } catch {
+      setProblem(explainSpeechError("not-allowed"));
+      return;
+    }
+    try { r.start(); setListening(true); setPartial(""); } catch { setProblem(explainSpeechError(undefined)); }
   };
 
   if (!supported) {
@@ -154,6 +213,13 @@ function VoicePanel({ onTranscript, transcript }: { onTranscript: (t: string) =>
           Try: "Coffee 250 at Starbucks, Uber 340, lunch 480"
         </div>
       </div>
+
+      {problem && (
+        <div role="alert" className="mt-3 rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-xs text-rose-900 leading-relaxed">{problem}</div>
+      )}
+      <p className="mt-3 text-[10px] text-muted-foreground leading-snug px-1">
+        Voice uses your phone's own speech recognition. On most Android phones that is Google's, which may process your voice on its servers unless you have an offline speech pack. The app itself never records or keeps audio. Prefer not to? Use the Manual tab.
+      </p>
 
       {(transcript || partial) && (
         <div className="mt-3 bg-card border border-border rounded-2xl p-3.5">
@@ -196,10 +262,22 @@ function ScanPanel({ onText }: { onText: (t: string, ocrConfidence?: number) => 
     lastFile.current = file;
     setBusy(true);
     setError(null);
+    setExtracted("");
+    onText("");
     setProgress(0);
     setOcrConf(null);
     setStage("Preparing image…");
     try {
+      if (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")) {
+        setPreview("pdf");
+        setStage("Reading PDF…");
+        const { readPdfRows } = await import("../lib/statementPdf");
+        const rows = await readPdfRows(await file.arrayBuffer());
+        const text = rows.map((row) => row.map((cell) => cell.text).join(" ")).join("\n");
+        setExtracted(text);
+        onText(text);
+        return;
+      }
       // 1. On-device clean-up: rotate, scale to ~300 DPI, grayscale, auto-contrast
       const { blob, previewUrl } = await preprocess(file);
       setPreview(previewUrl);
@@ -215,7 +293,7 @@ function ScanPanel({ onText }: { onText: (t: string, ocrConfidence?: number) => 
       }
     } catch (e: any) {
       console.error("OCR failed", e);
-      setError("Couldn't read this image. Try a clearer, well-lit photo — or type the total below.");
+      setError(file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf") ? "Could not read text from this PDF. Try a receipt photo or an unprotected, text-based PDF." : "Could not read this image. Try a clearer, well-lit photo.");
     } finally {
       setBusy(false);
       setStage("");
@@ -247,7 +325,7 @@ function ScanPanel({ onText }: { onText: (t: string, ocrConfidence?: number) => 
             </div>
             <div className="text-sm" style={{ fontWeight: 700 }}>Scan a receipt or tax invoice</div>
             <div className="text-[11px] text-muted-foreground mt-1 px-4">
-              Snap a photo or upload an image. We read the total, GST, date, shop and bill number right on your phone — the photo never leaves your device.
+              Take a photo or upload an image or text-based PDF. We read the total, GST, date, shop and bill number right on your phone — the photo never leaves your device.
             </div>
             <div className="mt-3 flex gap-1 bg-card border border-border rounded-full p-0.5 text-[11px]" role="radiogroup" aria-label="Receipt language">
               {([["eng", "English receipt"], ["eng+hin", "English + हिन्दी"]] as const).map(([v, label]) => (
@@ -255,22 +333,24 @@ function ScanPanel({ onText }: { onText: (t: string, ocrConfidence?: number) => 
                   className={`px-3 py-1 rounded-full font-semibold ${lang === v ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}>{label}</button>
               ))}
             </div>
+            {busy && <div role="status" className="mt-3 text-xs text-muted-foreground">{stage || "Reading receipt…"}{progress > 0 ? ` ${progress}%` : ""}</div>}
+            {error && <div role="alert" className="mt-3 rounded-xl bg-rose-50 p-3 text-xs text-rose-700">{error}</div>}
             <label className="mt-4 w-full bg-primary text-primary-foreground rounded-xl py-3 text-sm flex items-center justify-center gap-2 cursor-pointer shadow-sm hover:opacity-95 transition-opacity" style={{ fontWeight: 700 }}>
               <Camera className="size-4" />
               Take photo
-              <input type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => e.target.files?.[0] && pick(e.target.files[0])} />
+              <input type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file && !busy) void pick(file); }} />
             </label>
             <label className="mt-2 w-full border border-border bg-card rounded-xl py-2.5 text-xs text-muted-foreground flex items-center justify-center gap-2 cursor-pointer hover:bg-muted/50 transition-colors" style={{ fontWeight: 600 }}>
               <ImageIcon className="size-3.5" />
-              Upload from gallery
-              <input type="file" accept="image/*" className="hidden" onChange={(e) => e.target.files?.[0] && pick(e.target.files[0])} />
+              Upload receipt image or PDF
+              <input type="file" accept="image/*,application/pdf" className="hidden" onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file && !busy) void pick(file); }} />
             </label>
           </div>
         </div>
       ) : (
         <div className="bg-card border border-border rounded-2xl overflow-hidden shadow-sm">
           <div className="relative aspect-[4/3] bg-black">
-            <img src={preview} alt="receipt" className="w-full h-full object-contain" />
+            {preview === "pdf" ? <div className="grid h-full place-items-center text-white">PDF receipt</div> : <img src={preview} alt="receipt" className="w-full h-full object-contain" />}
             <button onClick={reset} className="absolute top-2 right-2 size-8 rounded-full bg-black/60 text-white flex items-center justify-center hover:bg-black/80 transition-colors">
               <X className="size-4" />
             </button>
@@ -362,6 +442,7 @@ function DraftRow({
                 placeholder="Merchant / Store Name"
                 className="w-full bg-muted/40 rounded-md px-2 py-1 text-xs outline-none"
               />
+              <label className="block text-xs">Purchase date<input type="date" value={draft.date || todayISO()} onChange={(event) => onChange({ date: event.target.value })} className="block w-full rounded-md bg-muted/40 px-2 py-1" /></label>
               <select
                 value={draft.category ?? ""}
                 onChange={(e) => onChange({ category: e.target.value })}
@@ -436,21 +517,24 @@ function DraftRow({
         </div>
       )}
 
-      {/* Detected line items snippet */}
-      {draft.items && draft.items.length > 0 && (
-        <div className="bg-muted/30 rounded-xl p-2 text-[11px] text-muted-foreground space-y-1">
-          <div className="text-[10px] uppercase tracking-wider text-muted-foreground/70" style={{ fontWeight: 600 }}>
-            Detected Items ({draft.items.length})
-          </div>
-          {draft.items.slice(0, 3).map((it, idx) => (
-            <div key={idx} className="flex items-center justify-between text-foreground/80">
-              <span className="truncate">{it.name} {it.qty && it.qty > 1 ? `× ${it.qty}` : ""}</span>
-              {it.price != null && <span className="font-mono text-xs">₹{it.price}</span>}
+      {draft.type === "expense" && (
+        <div className="mt-3 space-y-3 rounded-xl border border-border p-3">
+          <p className="text-sm font-semibold">Receipt items</p>
+          <p className="text-xs text-muted-foreground">Check the product name, quantity, unit and line total. Use the same name and unit for future comparisons.</p>
+          {(draft.items ?? []).map((item, index) => (
+            <div key={index} className="space-y-2 rounded-lg bg-muted/40 p-2">
+              <div className="flex gap-2">
+                <label className="min-w-0 flex-1 text-xs">Product name<input aria-label={`Item ${index + 1} name`} value={item.name} onChange={(event) => onChange({ items: draft.items!.map((row, i) => i === index ? { ...row, name: event.target.value } : row) })} className="mt-1 w-full rounded-lg border bg-background p-2 text-sm" /></label>
+                <button type="button" aria-label={`Remove item ${index + 1}`} onClick={() => onChange({ items: draft.items!.filter((_, i) => i !== index) })} className="mt-4 grid size-10 place-items-center"><Trash2 className="size-4" /></button>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <label className="text-xs">Quantity<input aria-label={`Item ${index + 1} quantity`} type="number" min="0.01" step="any" value={item.qty ?? ""} onChange={(event) => onChange({ items: draft.items!.map((row, i) => i === index ? { ...row, qty: event.target.value ? Number(event.target.value) : undefined } : row) })} className="mt-1 w-full rounded-lg border bg-background p-2 text-sm" /></label>
+                <label className="text-xs">Unit<select aria-label={`Item ${index + 1} unit`} value={item.unit ?? ""} onChange={(event) => onChange({ items: draft.items!.map((row, i) => i === index ? { ...row, unit: event.target.value || undefined } : row) })} className="mt-1 w-full rounded-lg border bg-background p-2 text-sm"><option value="">Select</option><option value="kg">kg</option><option value="g">g</option><option value="l">litre</option><option value="ml">ml</option><option value="piece">piece</option><option value="pack">pack</option></select></label>
+                <label className="text-xs">Total ₹<input aria-label={`Item ${index + 1} line total`} type="number" min="0" step="0.01" value={item.price ?? ""} onChange={(event) => onChange({ items: draft.items!.map((row, i) => i === index ? { ...row, price: event.target.value === "" ? undefined : Number(event.target.value) } : row) })} className="mt-1 w-full rounded-lg border bg-background p-2 text-sm" /></label>
+              </div>
             </div>
           ))}
-          {draft.items.length > 3 && (
-            <div className="text-[10px] text-muted-foreground italic">+{draft.items.length - 3} more items</div>
-          )}
+          <button type="button" onClick={() => onChange({ items: [...(draft.items ?? []), { name: "", qty: 1 }] })} className="min-h-10 text-sm font-semibold text-primary">+ Add item</button>
         </div>
       )}
     </div>
