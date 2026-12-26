@@ -1,0 +1,41 @@
+LiveSync AI shows what you can safely spend this month, what your cards owe, who owes you, and what could go wrong, all on one simple screen. Your money data stays on your phone. We never see it, sell it or use it for ads.
+
+WHY PEOPLE USE LIVESYNC AI
+• Know your safe-to-spend: income minus what you've spent and the bills still due this month, shown as one clear bar.
+• Never miss a card bill: each credit card shows the bill, the due date and how much of the limit you've used. Overdue bills stay flagged until you mark them paid.
+• Split with friends: trips, flats and dinners. See who owes whom, settle up in a tap and share a summary. Friends don't need the app.
+• Money check: plain warnings before trouble, such as how long your savings would last without income, EMI load, overspending, heavy card use and missing insurance.
+• Spot unusual spending: see when a category is running well above your usual for this point in the month, and tap to see the entries behind it.
+
+EVERYTHING IN ONE PLACE
+• Goals: save for a trip, a phone or an emergency fund, and record where each rupee is kept (bank, cash or elsewhere).
+• Net worth, explained: what you own minus what you owe, with every line listed and a plain note on what is counted.
+• Investments and SIPs together: what you put in, what it's worth, and how much is market-linked versus fixed return.
+• Insurance: monthly, quarterly or yearly premiums, next due date, yearly cost and a check on whether your cover is enough.
+• Loans and EMIs, chit funds, money lent and borrowed.
+• Bills and reminders: rent, EMIs, subscriptions, society dues and staff salaries, with reminders even without internet.
+• Budgets, reports and spending patterns when you want to dig deeper.
+• Honest totals: refunds come off the purchase they belong to, card bill payments aren't counted twice, and one payment can be split across categories.
+
+ADD ENTRIES IN SECONDS
+• Type, speak or scan a bill. Bill scanning works on your phone.
+• Paste a bank message if you like. Nothing is read automatically.
+• Fix a category once and LiveSync can use it for similar entries.
+
+PRIVATE BY DESIGN
+• Your money data is saved only on your phone. It works fully offline.
+• No SMS reading. No bank passwords, OTPs or full card numbers. No ads. No selling of data.
+• We hold only your name and email to sign you in, and your plan status.
+• Optional encrypted backups: save a password-locked backup file, or back up to your own Google Drive. Move to a new phone without losing anything.
+
+AI IS YOUR CHOICE
+AI features are optional and use your own AI key. Your questions go straight from your phone to the AI company you choose. LiveSync never receives your key or your questions. What you share with an AI, and how you use its answers, is your responsibility.
+
+AVAILABLE IN English, Hindi and Marathi.
+
+PLEASE NOTE
+LiveSync AI is a personal record-keeping tool. It is not a bank, lender, payment app or financial adviser, and it does not move money or connect to your bank. Figures and warnings are worked out from what you enter and are guides, not financial advice.
+
+Privacy policy: https://justuse890-maker.github.io/livesync/privacy.html
+Terms: https://justuse890-maker.github.io/livesync/terms.html
+Contact: niteshjha.uiux@yahoo.com

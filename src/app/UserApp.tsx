@@ -1,3 +1,4 @@
+import { BillsCalendar } from "./components/screens/BillsCalendar";
 import { useEffect, useState, useCallback, useRef } from "react";
 import { Navigate, useNavigate, useNavigationType, useParams } from "react-router";
 import { Toaster } from "sonner";
@@ -5,14 +6,21 @@ import { Loader2, WifiOff, RefreshCw } from "lucide-react";
 import { BottomNav } from "./components/BottomNav";
 import { QuickAdd } from "./components/QuickAdd";
 import { InAppBanner } from "./components/InAppBanner";
-import { ScreenId } from "./components/types";
+import { ScreenId, SCREEN_IDS, TAB_SCREENS } from "./components/types";
 import { Dashboard } from "./components/screens/Dashboard";
+import { Home } from "./components/screens/Home";
+import { MoneyCheck } from "./components/screens/MoneyCheck";
+import { Commitments } from "./components/screens/Commitments";
+import { Spend } from "./components/screens/Spend";
+import { Owe } from "./components/screens/Owe";
+import { WhereItWent } from "./components/screens/WhereItWent";
 import { Transactions } from "./components/screens/Transactions";
-import { Goals } from "./components/screens/Goals";
 import { BucketsList } from "./components/screens/BucketsList";
 import { BucketDetail } from "./components/screens/BucketDetail";
 import { Coach } from "./components/screens/Coach";
-import { Profile } from "./components/screens/Profile";
+import { More } from "./components/screens/More";
+import { Split } from "./components/screens/Split";
+import { SplitGroup } from "./components/screens/SplitGroup";
 import { Health } from "./components/screens/Health";
 import { Subscriptions } from "./components/screens/Subscriptions";
 import { Budgets } from "./components/screens/Budgets";
@@ -30,6 +38,7 @@ import { Timeline } from "./components/screens/Timeline";
 import { LifeCalendar } from "./components/screens/LifeCalendar";
 import { Notifications } from "./components/screens/Notifications";
 import { Family } from "./components/screens/Family";
+import { FamilyView } from "./components/screens/FamilyView";
 import { Staff } from "./components/screens/Staff";
 import { Society } from "./components/screens/Society";
 import { Reminders } from "./components/screens/Reminders";
@@ -48,12 +57,11 @@ import { Landing } from "./components/screens/Landing";
 import { StoreProvider, useStore } from "./store";
 import { EntitlementsProvider } from "./lib/useEntitlements";
 import { api } from "./lib/api";
-import { SIPTracker } from "./components/screens/SIPTracker";
 import { ChitFunds } from "./components/screens/ChitFunds";
 import { CALens } from "./components/screens/CALens";
 import { AiSettings } from "./components/screens/AiSettings";
 import { PasteMessages } from "./components/screens/PasteMessages";
-import { listenForShares } from "./lib/shareTarget";
+import { listenForShares, listenForFamilyFiles } from "./lib/shareTarget";
 import { ReminderOffer } from "./components/ReminderOffer";
 import { Insurance } from "./components/screens/Insurance";
 import { Investments } from "./components/screens/Investments";
@@ -68,6 +76,7 @@ import { ContactUs } from "./components/screens/ContactUs";
 import { DataSafety } from "./components/screens/DataSafety";
 import { ItrFiling } from "./components/screens/ItrFiling";
 import { CloudBackup } from "./components/screens/CloudBackup";
+import { BackupFile } from "./components/screens/BackupFile";
 import { SpendingPatterns } from "./components/screens/SpendingPatterns";
 import { SavingsFlow } from "./components/screens/SavingsFlow";
 import { FigmaFrameDemo } from "./components/figma/FigmaFrameDemo";
@@ -83,7 +92,7 @@ import { drainOfflineQueue } from "./store";
 import { PromoCelebration, usePromoCelebration } from "./components/PromoCelebration";
 import { useEntitlements } from "./lib/useEntitlements";
 
-const tabRoots: ScreenId[] = ["dashboard", "transactions", "buckets", "coach", "profile"];
+const tabRoots = TAB_SCREENS;
 
 /** Global offline banner — shown when device has no connectivity */
 function OfflineBanner() {
@@ -289,6 +298,8 @@ function AuthedShell() {
   const navType = useNavigationType();
   const { screen: routeScreen, id } = useParams<{ screen?: string; id?: string }>();
   const [addOpen, setAddOpen] = useState(false);
+  const [addIncome, setAddIncome] = useState(false);
+  const [addVoice, setAddVoice] = useState(false);
   const [onboarded, setOnboarded] = useState<boolean | null>(null);
   const exitArmedAt = useRef(0);
 
@@ -299,10 +310,12 @@ function AuthedShell() {
   );
 
   // ─── Hardware back button closes QuickAdd before navigating away ──────
-  const openQuickAdd = useCallback(() => {
+  const openQuickAdd = useCallback((entryType?: "income" | "voice") => {
     if (addOpen) return;
     // Push a dummy history entry so back = close modal
     window.history.pushState({ quickAdd: true }, "");
+    setAddIncome(entryType === "income");
+    setAddVoice(entryType === "voice");
     setAddOpen(true);
   }, [addOpen]);
 
@@ -360,18 +373,29 @@ function AuthedShell() {
     store.householdReminders, store.societyNotices, store.loans, store.notificationSound,
   ]);
 
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState !== "visible" || !storeRef.current.ready) return;
+      import("./lib/notifications").then((m) => m.syncNotifications(storeRef.current, true));
+    };
+    document.addEventListener("visibilitychange", refresh);
+    return () => document.removeEventListener("visibilitychange", refresh);
+  }, []);
+
   // Listeners (tap → deep link, foreground banner) + in-app ticker for due reminders.
   useEffect(() => {
     if (!store.ready) return;
     let stop: (() => void) | undefined;
+    let disposed = false;
     import("./lib/notifications").then(async (m) => {
       await m.initNotificationListeners((path) => navigate(path));
+      if (disposed) return;
       stop = m.startReminderTicker(() => storeRef.current, (o) => navigate(o.noteId ? `/notes?note=${o.noteId}` : `/${o.screen}`));
       // First time the user has something to be reminded about, ask once.
       try {
         if (!localStorage.getItem("ls_notif_asked")) {
           const { buildObligations } = await import("./lib/obligations");
-          if (buildObligations(storeRef.current, 45).length > 0 && (await m.getNotificationPermission()) === "prompt") {
+          if ((buildObligations(storeRef.current, 45).length > 0 || storeRef.current.loans.some((loan) => loan.direction === "lent" && !loan.settled && loan.repayBy)) && (await m.getNotificationPermission()) === "prompt") {
             localStorage.setItem("ls_notif_asked", "1");
             await m.requestNotificationPermission();
             m.syncNotifications(storeRef.current);
@@ -379,18 +403,20 @@ function AuthedShell() {
         }
       } catch {}
     });
-    return () => stop?.();
+    return () => { disposed = true; stop?.(); };
   }, [store.ready]);
 
   const screen = normalizeScreen(routeScreen);
   const go = (id: ScreenId) => navigate(screenPath(id));
   const back = () => navigate(-1);
-  const fallbackBack = () => navigate(screenPath("profile"));
   const isTab = tabRoots.includes(screen);
-  const activeTab = screen === "goals" ? "buckets" : isTab ? screen : "dashboard";
+  // Sub-screens light up no tab: highlighting Home there told people they were somewhere they were not.
+  const activeTab = screen;
 
   // Text shared into LiveSync from another app (a bank alert) opens the review screen. Nothing is saved without a tap.
   useEffect(() => listenForShares(() => navigate(screenPath("paste"))), []); // eslint-disable-line react-hooks/exhaustive-deps
+  // A family view file tapped in WhatsApp (or shared from Files) opens Family sharing, which asks for its code.
+  useEffect(() => listenForFamilyFiles(() => navigate("/family?received=1")), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Keep Android back inside the product. A modal closes first, then a screen
   // navigates back; the home screen requires a deliberate second press to exit.
@@ -436,7 +462,7 @@ function AuthedShell() {
     return <Onboarding onDone={() => setOnboarded(true)} />;
   }
 
-  const onBack = screen === "profile" ? fallbackBack : back;
+  const onBack = back;
 
   return (
     <>
@@ -453,14 +479,22 @@ function AuthedShell() {
 
       {/* Direction-aware page transition: tabs fade up, drilling in slides from the right, back slides from the left. */}
       <div key={`${screen}/${id ?? ""}`} className={`page-transition ${isTab ? "pt-fade" : navType === "POP" ? "pt-back" : "pt-forward"}`}>
-      {screen === "dashboard" && <Dashboard go={go} onAdd={openQuickAdd} />}
+      {screen === "dashboard" && <Home go={go} onAdd={openQuickAdd} onAddIncome={() => openQuickAdd("income")} onSpeak={() => openQuickAdd("voice")} />}
+      {screen === "spend" && <Spend onBack={onBack} go={go} onAddIncome={() => openQuickAdd("income")} />}
+      {screen === "owe" && <Owe onBack={onBack} go={go} />}
+      {screen === "where" && <WhereItWent onBack={onBack} go={go} />}
+      {screen === "overview" && <Dashboard go={go} onAdd={openQuickAdd} onBack={onBack} />}
+      {screen === "money-check" && <MoneyCheck onBack={onBack} go={go} />}
+      {screen === "commitments" && <Commitments onBack={onBack} go={go} />}
       {screen === "household" && <Household onBack={onBack} go={go} />}
       {screen === "transactions" && <Transactions />}
-      {screen === "goals" && <Goals />}
+      {screen === "goals" && <BucketsList onBack={onBack} />}
       {screen === "buckets" && !id && <BucketsList onBack={onBack} />}
       {screen === "buckets" && id && <BucketDetail onBack={() => navigate("/buckets")} />}
-      {screen === "coach" && <Coach />}
-      {screen === "profile" && <Profile go={go} />}
+      {screen === "coach" && <Coach onBack={onBack} />}
+      {screen === "profile" && <More go={go} onBack={onBack} />}
+      {screen === "split" && !id && <Split />}
+      {screen === "split" && id && <SplitGroup />}
       {screen === "health" && <Health onBack={onBack} />}
       {screen === "subscriptions" && <Subscriptions onBack={onBack} />}
       {screen === "budgets" && <Budgets onBack={onBack} />}
@@ -475,9 +509,11 @@ function AuthedShell() {
       {screen === "privacy" && <Privacy onBack={onBack} />}
       {screen === "networth" && <NetWorth onBack={onBack} />}
       {screen === "timeline" && <Timeline onBack={onBack} />}
+      {screen === "bills-calendar" && <BillsCalendar onBack={onBack} go={go} />}
       {screen === "calendar" && <LifeCalendar onBack={onBack} />}
       {screen === "notifications" && <Notifications onBack={onBack} />}
       {screen === "family" && <Family onBack={onBack} />}
+      {screen === "family-view" && <FamilyView onBack={onBack} />}
       {screen === "staff" && <Staff onBack={onBack} />}
       {screen === "society" && <Society onBack={onBack} />}
       {screen === "reminders" && <Reminders onBack={onBack} />}
@@ -489,7 +525,7 @@ function AuthedShell() {
       {screen === "import" && <ImportTransactions onBack={onBack} onUpgrade={() => go("pricing")} />}
       {screen === "pricing" && <Pricing onBack={onBack} />}
       {screen === "feedback" && <Feedback onBack={onBack} />}
-      {screen === "sip" && <SIPTracker onBack={onBack} />}
+      {screen === "sip" && <Investments onBack={onBack} focus="sip" />}
       {screen === "chits" && <ChitFunds onBack={onBack} />}
       {screen === "calens" && <CALens onBack={onBack} go={go} />}
       {screen === "ai-settings" && <AiSettings onBack={onBack} />}
@@ -507,6 +543,7 @@ function AuthedShell() {
       {screen === "contact" && <ContactUs onBack={onBack} />}
       {screen === "data-safety" && <DataSafety onBack={onBack} onDeleteSuccess={() => { /* api.onAuth listener auto-updates authed */ }} />}
       {screen === "cloud-backup" && <CloudBackup onBack={onBack} />}
+      {screen === "backup-file" && <BackupFile onBack={onBack} />}
       {screen === "spending-patterns" && <SpendingPatterns onBack={onBack} />}
       {screen === "money-flow" && <SavingsFlow onBack={onBack} onUpgrade={() => go("pricing")} />}
       {screen === "language-settings" && <LanguageSettings onBack={onBack} />}
@@ -514,78 +551,17 @@ function AuthedShell() {
       {screen === "figma" && <FigmaFrameDemo />}
       </div>
 
-      {routeScreen === "figma" ? null : <BottomNav active={activeTab} onChange={go} onAdd={openQuickAdd} hideFab={screen === "notes"} />}
-      <QuickAdd open={addOpen} onClose={closeQuickAdd} />
+      {routeScreen === "figma" ? null : <BottomNav active={activeTab} onChange={go} onAdd={openQuickAdd} hideAdd={screen === "notes"} />}
+      <QuickAdd open={addOpen} startWithIncome={addIncome} startWithVoice={addVoice} onClose={closeQuickAdd} />
       <ReminderOffer />
       <FeedbackLayer />
     </>
   );
 }
 
-const screenIds: ScreenId[] = [
-  "dashboard",
-  "household",
-  "transactions",
-  "goals",
-  "buckets",
-  "coach",
-  "profile",
-  "budgets",
-  "subscriptions",
-  "health",
-  "emergency",
-  "reports",
-  "review",
-  "loans",
-  "categories",
-  "accounts",
-  "documents",
-  "tax",
-  "security",
-  "privacy",
-  "networth",
-  "timeline",
-  "calendar",
-  "notifications",
-  "family",
-  "staff",
-  "society",
-  "reminders",
-  "cash",
-  "leakage",
-  "inflation",
-  "fire",
-  "simulator",
-  "import",
-  "pricing",
-  "feedback",
-  "sip",
-  "chits",
-  "calens",
-  "ai-settings",
-  "paste",
-  "insurance",
-  "investments",
-  "gold",
-  "property",
-  "creditscore",
-  "cards",
-  "fraud",
-  "itr-filing",
-  "privacy-policy",
-  "terms",
-  "contact",
-  "data-safety",
-  "cloud-backup",
-  "spending-patterns",
-  "money-flow",
-  "language-settings",
-  "notes",
-  "figma",
-];
 
 function isScreenId(value: string): value is ScreenId {
-  return screenIds.includes(value as ScreenId);
+  return (SCREEN_IDS as readonly string[]).includes(value);
 }
 
 function normalizeScreen(value?: string): ScreenId {

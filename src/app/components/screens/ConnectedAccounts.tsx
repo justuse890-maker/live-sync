@@ -46,6 +46,7 @@ type Account = {
   txCount?: number;
   balance?: number;
   notes?: string;
+  purpose?: string;
 };
 
 const POPULAR_BANKS = [
@@ -142,7 +143,7 @@ export function ConnectedAccounts({ onBack, go }: { onBack: () => void; go?: (id
             <div className="rounded-2xl bg-gradient-to-br from-primary via-indigo-700 to-primary text-white p-5 shadow-lg space-y-3">
               <div className="flex items-center gap-2 text-white/80">
                 <Wallet className="size-4" />
-                <span className="text-xs font-bold uppercase tracking-wider">Total Tracked Balance</span>
+                <span className="text-xs font-bold uppercase tracking-wider">Total entered balances</span>
               </div>
               <div className="font-display" style={{ fontSize: 32, fontWeight: 700 }}>
                 {inr(totalBalance)}
@@ -244,6 +245,7 @@ export function ConnectedAccounts({ onBack, go }: { onBack: () => void; go?: (id
                           <div className="text-xs text-muted-foreground">
                             {a.accountType} {a.maskedNumber ? `· ${a.maskedNumber}` : ""}
                           </div>
+                          {a.purpose && <div className="mt-1 text-xs font-semibold text-emerald-700">Purpose: {a.purpose}</div>}
                         </div>
 
                         <button
@@ -266,7 +268,7 @@ export function ConnectedAccounts({ onBack, go }: { onBack: () => void; go?: (id
                       {/* Balance and Spending Stats */}
                       <div className="grid grid-cols-2 gap-2 bg-slate-50/80 p-2.5 rounded-xl border border-border/40 text-xs">
                         <div>
-                          <span className="text-[10px] text-muted-foreground font-semibold uppercase">Tracked Balance</span>
+                          <span className="text-[10px] text-muted-foreground font-semibold uppercase">Last entered balance</span>
                           <div className="font-extrabold text-slate-900 mt-0.5">
                             {a.balance != null ? inr(a.balance) : "₹0"}
                           </div>
@@ -407,6 +409,7 @@ function ManualAccountModal({
   const [last4, setLast4] = useState(initialData?.maskedNumber?.replace(/[^0-9]/g, "") || "");
   const [balance, setBalance] = useState(initialData?.balance != null ? String(initialData.balance) : "");
   const [notes, setNotes] = useState(initialData?.notes || "");
+  const [purpose, setPurpose] = useState(initialData?.purpose || "");
   const [saving, setSaving] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -421,6 +424,7 @@ function ManualAccountModal({
         maskedNumber: last4 ? `•••• ${last4.slice(-4)}` : "••••",
         balance: balance ? Number(balance) : 0,
         notes: notes.trim() || undefined,
+        purpose: purpose.trim() || undefined,
       });
     } finally {
       setSaving(false);
@@ -492,7 +496,12 @@ function ManualAccountModal({
           </div>
 
           <div>
-            <label className="text-xs text-muted-foreground font-bold block mb-1">Current Balance (₹)</label>
+            <label htmlFor="account-purpose" className="text-xs text-muted-foreground font-bold block mb-1">What is this account for? (optional)</label>
+            <input id="account-purpose" value={purpose} onChange={(e) => setPurpose(e.target.value)} maxLength={80} placeholder="e.g. Emergency fund, rent, school fees" className="w-full rounded-xl border border-border px-3.5 py-2.5 text-sm bg-background focus:ring-2 focus:ring-primary/20 outline-none" />
+          </div>
+
+          <div>
+            <label className="text-xs text-muted-foreground font-bold block mb-1">Balance last entered (₹)</label>
             <input
               type="number"
               inputMode="decimal"
@@ -502,6 +511,8 @@ function ManualAccountModal({
               className="w-full rounded-xl border border-border px-3.5 py-2.5 text-sm bg-background focus:ring-2 focus:ring-primary/20 outline-none font-medium"
             />
           </div>
+
+          <p className="text-xs text-muted-foreground">Enter the balance from your bank. Recorded transfers do not update this number automatically.</p>
 
           <div>
             <label className="text-xs text-muted-foreground font-bold block mb-1">Notes / Nickname (Optional)</label>

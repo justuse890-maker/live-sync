@@ -33,6 +33,21 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
 
+            <!-- Open a family view file (.json) tapped in WhatsApp, Files or email. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/json" />
+            </intent-filter>
+
+            <!-- Share a family view file into LiveSync from WhatsApp or Files. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/json" />
+            </intent-filter>
+
             <!-- Deep link: livesync://app (for Supabase password reset & auth) -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
@@ -72,8 +87,25 @@
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <!-- Camera for document scanning (DocumentVault feature) -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Voice capture: the phone's own speech recogniser needs the microphone -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Capacitor's web view only grants a microphone request when this one is declared too -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <!-- For file imports -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+
+
+    <!-- Android 11+: lets the app see the phone's speech-recognition service -->
+    <queries>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
 
 </manifest>

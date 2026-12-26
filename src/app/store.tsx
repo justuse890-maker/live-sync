@@ -1,8 +1,13 @@
-import { normKey } from "./lib/safeText";
+import { applyRules, ruleKey, upsertRule, type CategoryRule } from "./lib/categoryRules";
+import { expenseCatalog } from "./lib/expenseCatalog";
+import type { KeptIn } from "./lib/keptIn";
+import type { Chit } from "./lib/chit";
+import { normKey, cleanTextFields } from "./lib/safeText";
 import { createContext, ReactNode, useContext, useEffect, useState, useCallback, useRef, useMemo } from "react";
 import { clearAiConfig } from "./lib/aiClient";
 import type { BucketKind } from "./lib/salarySplit";
 import type { TaxTag } from "./lib/taxTags";
+import { forTotals } from "./lib/countRules";
 import { countable, buildTransferLegs, applyTransferPair, clearTransfer, suggestTransferPairs, TransferSuggestion } from "./lib/transfers";
 import { api, OfflineError } from "./lib/api";
 import { saveToCache, loadFromCache, clearCache, loadCachedUserId, loadAuthSession } from "./lib/localCache";
@@ -61,17 +66,28 @@ export type Tx = {
   date: string;
   icon?: string;
   merchant?: string;
+  receiptItems?: Array<{ name: string; qty?: number; price?: number; unit?: string }>;
   payments?: PaymentSplit[];
   creditCardId?: string; // ID of the credit card used (when payment mode is 'credit')
+  subcategory?: string;
+  upiApp?: string;
   accountId?: string; // ID of the linked bank account (from ConnectedAccounts)
   loanId?: string; // ID of the linked StructuredLoan (e.g. for EMI or loan payments)
   loanPaymentType?: "emi" | "pre_emi" | "prepayment";
   /** Recorded automatically on the due date by an auto-debit mandate (not typed in by the user). */
   autoDebited?: boolean;
   /** How the entry was captured. Absent on older rows. */
-  source?: "manual" | "voice" | "scan" | "import" | "paste";
+  source?: "manual" | "voice" | "scan" | "import" | "paste" | "chat";
   notes?: string;
   createdAt?: string;
+  /** The person's choice: false leaves this entry out of income and spending totals, true keeps it in (lib/countRules.ts). */
+  countInTotals?: boolean;
+  /** For a refund: the purchase it gives money back for. */
+  refundOf?: string;
+  /** One payment split across categories; the parts add up to the amount (lib/countRules.ts). */
+  categorySplits?: Array<{ category: string; amount: number }>;
+  /** Set only on the per-category copies in the totals list: the id of the entry they come from. */
+  splitOf?: string;
   /** Own-account transfer leg — excluded from income/expense everywhere (see lib/transfers.ts). */
   isTransfer?: boolean;
   transferId?: string;
@@ -218,6 +234,10 @@ export type InsurancePolicy = {
   insurer: string;
   membersCovered: string[];
   notes?: string;
+  /** How often the premium is paid. Absent on older policies, which are treated as yearly. */
+  premiumFrequency?: "monthly" | "quarterly" | "half_yearly" | "yearly";
+  /** "YYYY-MM-DD" of the latest premium marked paid, so its reminder stops. */
+  lastPaidFor?: string;
 };
 
 export type Investment = {
@@ -309,6 +329,8 @@ export type BucketContribution = {
   userId?: string;
   amount: number;
   sourceAccountId?: string;
+  /** Where this money sits (an account you listed, cash, another bank). LiveSync only records it. */
+  keptIn?: KeptIn;
   note?: string;
   date: string;
   linkedTransactionId?: string;
@@ -339,7 +361,7 @@ export type Subscription = {
   period?: string;
 };
 
-const DEFAULT_CATEGORIES = ["Food", "Travel", "Shopping", "Grocery", "Medical", "Rent", "Entertainment", "Tuition", "EMI", "Maid Salary", "Festival", "Other"];
+const DEFAULT_CATEGORIES = Array.from(new Set([...Object.keys(expenseCatalog), "Food", "Travel", "Shopping", "Grocery", "Medical", "Rent", "Entertainment", "Tuition", "EMI", "Maid Salary", "Festival", "Other"]));
 
 export type HouseholdStaff = {
   id: string;
@@ -369,7 +391,7 @@ export type HouseholdReminder = {
   done: boolean;
 };
 
-/** Generic deduplication helper ensuring unique ID and functional uniqueness */
+/** Persisted IDs identify records. Only older rows without IDs need a content fallback. */
 export function dedupeList<T extends { id?: string }>(
   items: T[],
   functionalKeyFn?: (item: T) => string
@@ -386,7 +408,7 @@ export function dedupeList<T extends { id?: string }>(
       if (seenIds.has(id)) continue;
       seenIds.add(id);
     }
-    if (functionalKeyFn) {
+    else if (functionalKeyFn) {
       const key = functionalKeyFn(item);
       if (key) {
         if (seenKeys.has(key)) continue;
@@ -451,6 +473,13 @@ type StoreCtx = {
   removeNote: (id: string) => Promise<void>;
   /** Mark a bill note as paid: logs the expense and rolls to the next due date. */
   payBill: (id: string, opts?: { amount?: number; logExpense?: boolean }) => Promise<void>;
+  /** Categories the person chose for payees, applied to new entries from them (lib/categoryRules.ts). */
+  categoryRules: CategoryRule[];
+  /** Remember `category` for this entry's payee and re-label the listed past entries. */
+  rememberCategory: (t: Tx, category: string, alsoUpdate: Tx[]) => Promise<void>;
+  /** Chit funds, read-only here (the Chit funds screen saves them) so net worth can include them. */
+  chits: Chit[];
+  reloadChits: () => Promise<void>;
   notificationSound: string;
   setNotificationSound: (s: string) => void;
   selectedMonth: string;
@@ -462,7 +491,7 @@ type StoreCtx = {
   removeLiability: (id: string) => Promise<void>;
   upsertLifeEvent: (e: LifeEvent | Omit<LifeEvent, "id">) => Promise<void>;
   removeLifeEvent: (id: string) => Promise<void>;
-  addTransaction: (t: Omit<Tx, "id">, opts?: { silent?: boolean }) => Promise<void>;
+  addTransaction: (t: Omit<Tx, "id">, opts?: { silent?: boolean; confirmWrite?: boolean }) => Promise<void>;
   /** Record money moved between the user's own accounts (two legs, never counted as income/expense). */
   addTransfer: (input: { amount: number; date: string; fromAccountId?: string; toAccountId?: string; fromLabel?: string; toLabel?: string }) => Promise<void>;
   /** Turn two existing rows into one transfer. */
@@ -488,6 +517,8 @@ type StoreCtx = {
   removeSip: (id: string) => Promise<void>;
   addInsurance: (i: Omit<InsurancePolicy, "id">) => Promise<void>;
   removeInsurance: (id: string) => Promise<void>;
+  /** Resolves true once saved on the device. */
+  updateInsurance: (i: InsurancePolicy) => Promise<boolean>;
   addInvestment: (inv: Omit<Investment, "id">) => Promise<void>;
   updateInvestment: (inv: Investment) => Promise<void>;
   removeInvestment: (id: string) => Promise<void>;
@@ -506,7 +537,8 @@ type StoreCtx = {
   updateBucket: (b: Bucket) => Promise<void>;
   archiveBucket: (id: string) => Promise<void>;
   removeBucket: (id: string) => Promise<void>;
-  addBucketContribution: (bucketId: string, amount: number, note?: string, sourceAccountId?: string) => Promise<void>;
+  /** Resolves true once the saving is stored on the device; false if the goal was not found or the write failed. */
+  addBucketContribution: (bucketId: string, amount: number, note?: string, sourceAccountId?: string, keptIn?: KeptIn) => Promise<boolean>;
   addBudget: (b: Omit<Budget, "id">) => Promise<void>;
   updateBudget: (b: Budget) => Promise<void>;
   removeBudget: (id: string) => Promise<void>;
@@ -528,7 +560,9 @@ const Ctx = createContext<StoreCtx | null>(null);
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [allTransactions, setTransactions] = useState<Tx[]>([]);
-  const transactions = useMemo(() => countable(allTransactions), [allTransactions]);
+  // Everything that counts towards income and spending (see lib/countRules.ts): transfers, card bill payments
+  // already covered by card purchases, and entries the person excluded are left out; refunds net against purchases.
+  const transactions = useMemo(() => forTotals(allTransactions), [allTransactions]);
   const [buckets, setBuckets] = useState<Bucket[]>([]);
   const [bucketContributions, setBucketContributions] = useState<BucketContribution[]>([]);
   const [goals, setGoals] = useState<Goal[]>([]);
@@ -553,6 +587,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [societyNotices, setSocietyNotices] = useState<SocietyNotice[]>([]);
   const [householdReminders, setHouseholdReminders] = useState<HouseholdReminder[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
+  const [categoryRules, setCategoryRules] = useState<CategoryRule[]>([]);
+  const rulesRef = useRef<CategoryRule[]>([]);
+  rulesRef.current = categoryRules;
+  useEffect(() => {
+    api.list<CategoryRule>("categoryRules").then((r) => setCategoryRules((r || []).filter((x) => x && x.key))).catch(() => {});
+  }, []);
+  const [chits, setChits] = useState<Chit[]>([]);
+  const reloadChits = useCallback(async () => {
+    try { setChits(((await api.list<Chit>("chits")) || []).filter((c) => c && c.id).map((c) => ({ ...c, entries: c.entries || [] }))); }
+    catch (e) { console.error("Could not load chit funds:", e); }
+  }, []);
+  useEffect(() => { void reloadChits(); }, [reloadChits]);
   const [notificationSound, setNotificationSoundState] = useState<string>("chime"); // our own original chime; "default" means the phone's system sound
 
   const refresh = useCallback(async () => {
@@ -627,7 +673,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       ]);
 
       // Apply cached data if available (instant rendering)
-      if (cachedTx) setTransactions(dedupeList(cachedTx, txKey).sort((a, b) => (a.date < b.date ? 1 : -1)));
+      if (cachedTx) setTransactions(dedupeList(cachedTx.map(cleanTextFields), txKey).sort((a, b) => (a.date < b.date ? 1 : -1)));
       if (cachedLoans) setLoans(dedupeList(cachedLoans, loanKey));
       if (cachedStructuredLoans) setStructuredLoans(dedupeList(cachedStructuredLoans, structuredLoanKey));
       if (cachedCreditCards) setCreditCards(dedupeList(cachedCreditCards, creditCardKey));
@@ -714,7 +760,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const hasRemote = Array.isArray(remote) && remote.length > 0;
         const hasCached = Array.isArray(cached) && cached.length > 0;
         if (hasRemote && hasCached) {
-          return dedupeList([...cached, ...remote], keyFn);
+          return dedupeList([...remote, ...cached], keyFn);
         }
         if (hasRemote) return dedupeList(remote, keyFn);
         if (hasCached) return dedupeList(cached, keyFn);
@@ -753,7 +799,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setProperties(cleanProp);
       setCreditScore(cleanCs);
       setFraudAlerts(cleanFraud);
-      setTransactions(cleanTx);
+      setTransactions(cleanTx.map(cleanTextFields));
       setLoans(cleanLoans);
       setStructuredLoans(cleanStructuredLoans);
       setCreditCards(cleanCreditCards);
@@ -780,7 +826,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
 
       // ── Persist cleaned data to local cache ONLY if non-empty (never overwrite with []) ──
-      if (cleanTx.length > 0) saveToCache("transactions", cleanTx);
       if (cleanLoans.length > 0) saveToCache("loans", cleanLoans);
       if (catsRemote.length > 0) saveToCache("categories", catsRemote);
       if (cleanAssets.length > 0) saveToCache("assets", cleanAssets);
@@ -818,7 +863,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // ── Auto-persist every state array to local IndexedDB cache ──
   // This ensures data is never lost even if the app is closed before a cloud sync.
   // The `ready` guard prevents overwriting cache with empty initial state on first render.
-  useEffect(() => { if (ready && allTransactions.length > 0) saveToCache("transactions", allTransactions); }, [ready, allTransactions]);
+  // Ledger mutations persist individually through api.create/remove. A screen snapshot
+  // may be older than a concurrent write and must never replace the stored ledger.
   useEffect(() => { if (ready && loans.length > 0) saveToCache("loans", loans); }, [ready, loans]);
   useEffect(() => { if (ready && structuredLoans.length > 0) saveToCache("structuredLoans", structuredLoans); }, [ready, structuredLoans]);
   useEffect(() => { if (ready && creditCards.length > 0) saveToCache("creditCards", creditCards); }, [ready, creditCards]);
@@ -895,23 +941,42 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   //   3. If online  → call API in background, swap localId → serverId on success
   //   4. If offline → enqueue op; drain runs on reconnect
 
-  const addTransaction = useCallback(async (t: Omit<Tx, "id">, opts?: { silent?: boolean }) => {
+  const rememberCategory = useCallback(async (t: Tx, category: string, alsoUpdate: Tx[]) => {
+    const next = upsertRule(rulesRef.current, t, category);
+    const rule = next.find((r) => r.key === ruleKey(t));
+    if (rule) { await api.create("categoryRules", rule); setCategoryRules(next); }
+    for (const e of alsoUpdate) {
+      const saved = await api.create<Tx>("transactions", { ...e, category });
+      setTransactions((prev) => prev.map((x) => (x.id === e.id ? saved : x)));
+    }
+  }, []);
+
+  const addTransaction = useCallback(async (incoming: Omit<Tx, "id">, opts?: { silent?: boolean; confirmWrite?: boolean }) => {
+    // Entries that arrive without the person picking a category (voice, scan, import, pasted alerts) take the
+    // category they chose for that payee before. Typed entries keep exactly what was picked.
+    const typed = cleanTextFields(incoming as Tx);
+    const t = typed.source && typed.source !== "manual" ? applyRules({ ...typed, id: "" } as Tx, rulesRef.current) : typed;
     const localId = crypto.randomUUID();
     const optimistic: Tx = { ...t, id: localId, createdAt: new Date().toISOString() };
 
-    if (!opts?.silent) feedback({
-      kind: t.type === "income" ? "income" : "expense",
-      title: t.type === "income" ? "Income added" : "Expense recorded",
-      amount: Math.abs(Number(t.amount) || 0),
-      subtitle: t.title || t.category,
-    });
+    const confirm = () => {
+      if (!opts?.silent) feedback({
+        kind: t.type === "income" ? "income" : "expense",
+        title: t.type === "income" ? "Income added" : "Expense recorded",
+        amount: Math.abs(Number(t.amount) || 0),
+        subtitle: t.title || t.category,
+      });
+    };
 
-    // 1. Deduplicate check
-    const targetKey = txKey(t as Tx);
-    setTransactions((prev) => {
-      if (prev.find((x) => txKey(x) === targetKey)) return prev;
-      return dedupeList([optimistic, ...prev], txKey);
-    });
+    if (WRITE_LOCALLY && opts?.confirmWrite) {
+      const created = await api.create<Tx>("transactions", optimistic, { confirmWrite: true });
+      setTransactions((prev) => dedupeList([created, ...prev], txKey));
+      confirm();
+      return;
+    }
+
+    confirm();
+    setTransactions((prev) => [optimistic, ...prev]);
 
     // 2. Background sync
     if (WRITE_LOCALLY) {
@@ -933,7 +998,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const updateTransaction = useCallback(async (t: Tx) => {
+  const updateTransaction = useCallback(async (incoming: Tx) => {
+    // A purchase taken from the totals list may carry its refund-netted amount. Save the real amount instead,
+    // unless the person changed the amount themselves while editing.
+    const { grossAmount, refundedAmount, ...rest } = incoming as Tx & { grossAmount?: number; refundedAmount?: number };
+    const netShown = grossAmount !== undefined ? Math.sign(Number(grossAmount)) * Math.max(0, Math.abs(Number(grossAmount)) - (refundedAmount ?? 0)) : undefined;
+    let t: Tx = grossAmount !== undefined && Number(rest.amount) === netShown ? { ...rest, amount: grossAmount } : rest;
+    // A per-category part of a split entry is never saved as its own entry: changes go to the original,
+    // keeping its amount, category and split.
+    if (t.splitOf) {
+      const original = await new Promise<Tx | undefined>((res) => setTransactions((prev) => { res(prev.find((x) => x.id === t.splitOf)); return prev; }));
+      if (!original) return { ok: false, error: "This entry no longer exists" };
+      const { splitOf: _s, ...meta } = t;
+      t = { ...original, ...meta, id: original.id, amount: original.amount, category: original.category, categorySplits: original.categorySplits };
+    }
     // Optimistic update immediately
     setTransactions((prev) => dedupeList(prev.map((x) => x.id === t.id ? t : x), txKey));
     if (WRITE_LOCALLY) {
@@ -953,7 +1031,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const deleteTransaction = useCallback(async (id: string) => {
+  const deleteTransaction = useCallback(async (rawId: string) => {
+    // Deleting a per-category part deletes the entry it belongs to.
+    const id = rawId.includes("#") ? rawId.split("#")[0] : rawId;
     // Optimistic remove immediately
     setTransactions((prev) => prev.filter((x) => x.id !== id));
     if (WRITE_LOCALLY) {
@@ -978,7 +1058,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const addTransfer = useCallback<StoreCtx["addTransfer"]>(async (input) => {
     if (!(Math.abs(input.amount) > 0)) return;
-    if (input.fromAccountId && input.fromAccountId === input.toAccountId) {
+    if ((input.fromAccountId && input.fromAccountId === input.toAccountId) ||
+        (!input.fromAccountId && !input.toAccountId && input.fromLabel === "Cash in hand" && input.toLabel === "Cash in hand")) {
       notify.error("Choose two different accounts");
       return;
     }
@@ -1007,13 +1088,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const addLoan = useCallback(async (l: Omit<Loan, "id">) => {
     const localId = crypto.randomUUID();
     const optimistic: Loan = { ...l, id: localId };
-    setLoans((prev) => {
-      if (prev.find((x) => loanKey(x) === loanKey(l as Loan))) return prev;
-      return dedupeList([optimistic, ...prev], loanKey);
-    });
+    setLoans((prev) => [optimistic, ...prev]);
     if (WRITE_LOCALLY) {
       try {
-        const created = await api.create<Loan>("loans", l);
+        const created = await api.create<Loan>("loans", optimistic);
         setLoans((prev) => dedupeList(prev.map((x) => x.id === localId ? created : x), loanKey));
       } catch (e) { console.error("addLoan sync failed:", e); }
     } else {
@@ -1206,6 +1284,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       console.error("Add insurance failed:", e);
     }
   };
+  const updateInsurance = async (i: InsurancePolicy) => {
+    try {
+      const updated = await api.create<InsurancePolicy>("insurance", i);
+      setInsurance((prev) => prev.map((x) => (x.id === i.id ? updated : x)));
+      return true;
+    } catch (e) {
+      console.error("Update insurance failed:", e);
+      return false;
+    }
+  };
   const removeInsurance = async (id: string) => {
     try {
       const target = insurance.find((x) => x.id === id);
@@ -1383,13 +1471,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const addGoal = useCallback(async (g: Omit<Goal, "id">) => {
     const localId = crypto.randomUUID();
     const optimistic: Goal = { ...g, id: localId };
-    setGoals((prev) => {
-      if (prev.find((x) => goalKey(x) === goalKey(g as Goal))) return prev;
-      return dedupeList([...prev, optimistic], goalKey);
-    });
+    setGoals((prev) => [...prev, optimistic]);
     if (WRITE_LOCALLY) {
       try {
-        const created = await api.create<Goal>("goals", g);
+        const created = await api.create<Goal>("goals", optimistic);
         setGoals((prev) => dedupeList(prev.map((x) => x.id === localId ? created : x), goalKey));
       } catch (e) { console.error("addGoal sync failed:", e); }
     } else {
@@ -1479,13 +1564,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const addBucketContribution = useCallback(async (bucketId: string, amount: number, note?: string, sourceAccountId?: string) => {
+  const addBucketContribution = useCallback(async (bucketId: string, amount: number, note?: string, sourceAccountId?: string, keptIn?: KeptIn) => {
     const userId = await api.getCurrentUserId();
     const targetBucket = await new Promise<Bucket | undefined>((res) => {
       // Read current bucket from state without triggering re-render
       setBuckets((prev) => { res(prev.find((b) => b.id === bucketId)); return prev; });
     });
-    if (!targetBucket) return;
+    if (!targetBucket) return false;
     const cleanBucket = await sanitizeBucket(targetBucket, userId);
     const currentSaved = Number(cleanBucket.savedAmount) || 0;
     const newSavedAmount = currentSaved + amount;
@@ -1499,7 +1584,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const localContribId = crypto.randomUUID();
     const newContrib: BucketContribution = {
       id: localContribId, bucketId, amount,
-      note: note || "", sourceAccountId: sourceAccountId || undefined,
+      note: note || "", sourceAccountId: sourceAccountId || undefined, keptIn,
       date: now, createdAt: now,
     };
 
@@ -1528,6 +1613,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setBuckets((prev) => dedupeList(prev.map((x) => x.id === bucketId ? savedBucket : x), bucketKey));
       } catch (e) {
         console.error("addBucketContribution sync failed:", e);
+        return false;
       }
     } else {
       await enqueueOp({ collection: "bucketContributions", method: "create",
@@ -1535,6 +1621,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       await enqueueOp({ collection: "buckets", method: "create",
         payload: updatedBucket as any, localId: bucketId });
     }
+    return true;
   }, []);
 
 
@@ -1771,6 +1858,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       sips, insurance, investments, gold, properties, creditScore, fraudAlerts,
       householdStaff, societyNotices, householdReminders,
       notes, upsertNote, removeNote, payBill,
+      chits, reloadChits, categoryRules, rememberCategory,
       notificationSound, setNotificationSound,
       selectedMonth, setSelectedMonth, deleteAllData,
       addTransaction, addTransfer, linkTransfer, unlinkTransfer, transferSuggestions, updateTransaction, deleteTransaction, addLoan, settleLoan, removeLoan,
@@ -1778,7 +1866,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       addCreditCard, updateCreditCard, removeCreditCard,
       addCategory, removeCategory,
       upsertAsset, removeAsset, upsertLiability, removeLiability, upsertLifeEvent, removeLifeEvent,
-      addSip, removeSip, addInsurance, removeInsurance, addInvestment, updateInvestment, removeInvestment,
+      addSip, removeSip, addInsurance, removeInsurance, updateInsurance, addInvestment, updateInvestment, removeInvestment,
       addGold, removeGold, addProperty, updateProperty, removeProperty, addCreditScore, addFraudAlert, resolveFraudAlert,
       addGoal, updateGoal, removeGoal, addBucket, updateBucket, archiveBucket, removeBucket, addBucketContribution, addBudget, updateBudget, removeBudget, addSubscription, removeSubscription,
       addHouseholdStaff, removeHouseholdStaff,

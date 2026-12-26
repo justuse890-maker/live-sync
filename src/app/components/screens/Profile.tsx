@@ -60,7 +60,7 @@ const settings: { label: string; icon: any; id?: ScreenId }[] = [
   { label: "Cloud Backup", icon: Cloud, id: "cloud-backup" },
   { label: "Language", icon: Globe, id: "language-settings" },
   { label: "Send feedback", icon: MessageSquare, id: "feedback" },
-  { label: "Help & Support", icon: HelpCircle },
+  { label: "Help & Support", icon: HelpCircle, id: "contact" },
 ];
 
 const legal: { label: string; icon: any; id: ScreenId }[] = [

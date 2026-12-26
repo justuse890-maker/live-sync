@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from "react";
+import { Capacitor, registerPlugin } from "@capacitor/core";
 import { redactText } from "../../lib/aiPrivacy";
 import { ArrowLeft, ArrowRight, Upload, Sparkles, Loader2, Check, AlertTriangle, ChevronDown, ChevronUp, Plus, ShieldCheck } from "lucide-react";
 import { Screen } from "../Shell";
@@ -11,6 +12,8 @@ import { clusterRows, RawRow, Cluster } from "../../lib/merchantNormalize";
 import { aiReady, normalizeMerchants } from "../../lib/aiClient";
 import { AiError } from "../../lib/byok";
 import { PdfReadError, entriesToTable, parseStatementRows, readPdfRows } from "../../lib/statementPdf";
+
+const statementPicker = registerPlugin<{ pick(): Promise<{ cancelled: boolean; name?: string; mime?: string; content?: string }> }>("StatementPicker");
 
 type Step = "upload" | "map" | "review" | "confirm";
 
@@ -66,18 +69,23 @@ function parseAmount(raw: string): number {
 }
 
 function normaliseDate(raw: string): string {
-  if (!raw) return new Date().toISOString().slice(0, 10);
-  // Try ISO
-  const iso = new Date(raw);
-  if (!isNaN(iso.getTime())) return iso.toISOString().slice(0, 10);
-  // dd/mm/yyyy or dd-mm-yyyy
-  const m = raw.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
-  if (m) {
-    let [, d, mo, y] = m;
-    if (y.length === 2) y = "20" + y;
-    return `${y}-${mo.padStart(2, "0")}-${d.padStart(2, "0")}`;
+  const value = raw.trim();
+  const numeric = value.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2}|\d{4})$/);
+  if (numeric) {
+    const day = Number(numeric[1]);
+    const month = Number(numeric[2]);
+    const year = Number(numeric[3]) + (numeric[3].length === 2 ? 2000 : 0);
+    const date = new Date(year, month - 1, day);
+    if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return "";
+    return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
   }
-  return new Date().toISOString().slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}/.test(value)) {
+    const date = value.slice(0, 10);
+    const parsed = new Date(date + "T12:00:00");
+    if (!Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date) return date;
+  }
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? "" : parsed.toISOString().slice(0, 10);
 }
 
 function comparisonText(value: string | undefined) {
@@ -131,6 +139,8 @@ function Importer() {
   const [pdfNeedsPw, setPdfNeedsPw] = useState(false);
   const [pdfBusy, setPdfBusy] = useState(false);
   const [pdfMsg, setPdfMsg] = useState<string | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [savedIndexes, setSavedIndexes] = useState<Set<number>>(new Set());
   const [pdfNote, setPdfNote] = useState<string | null>(null);
 
   const readPdf = async (buf: ArrayBuffer, password?: string) => {
@@ -151,19 +161,41 @@ function Importer() {
   };
 
   const onFile = async (f: File) => {
-    if (/\.pdf$/i.test(f.name) || f.type === "application/pdf") {
-      if (f.size > 25 * 1024 * 1024) { setPdfMsg("That PDF is larger than 25 MB."); return; }
-      await readPdf(await f.arrayBuffer());
-      return;
+    setFileError(null); setPdfMsg(null); setPdfNote(null); setPdfNeedsPw(false); setPdfBuf(null); setSavedIndexes(new Set());
+    try {
+      if (f.size > 25 * 1024 * 1024) throw new Error("The file is larger than 25 MB.");
+      if (/\.pdf$/i.test(f.name) || f.type === "application/pdf") {
+        await readPdf(await f.arrayBuffer());
+        return;
+      }
+      if (f.type === "application/pdf") throw new Error("Please choose a CSV or PDF statement.");
+      const text = await f.text();
+      const parsed = parseCSV(text.replace(/^\uFEFF/, ""));
+      if (parsed.length < 2 || parsed[0].length < 2) throw new Error("Could not find a CSV header and transaction rows. Choose a comma-separated statement.");
+      const [h, ...body] = parsed;
+      const cleanHeaders = h.map((value) => value.trim());
+      setHeaders(cleanHeaders); setRows(body); setMapping(guessMapping(cleanHeaders));
+      setStep("map");
+    } catch (error) {
+      setFileError(error instanceof Error ? error.message : "Could not read the file. Try downloading it to your phone and choosing it again.");
     }
-    const text = await f.text();
-    const parsed = parseCSV(text);
-    if (parsed.length < 2) { alert("CSV looks empty or has no header row."); return; }
-    const [h, ...body] = parsed;
-    setHeaders(h.map((s) => s.trim()));
-    setRows(body);
-    setMapping(guessMapping(h.map((s) => s.trim())));
-    setStep("map");
+  };
+
+  const chooseFile = async () => {
+    setFileError(null);
+    if (!Capacitor.isNativePlatform()) { fileRef.current?.click(); return; }
+    setPdfBusy(true);
+    try {
+      const picked = await statementPicker.pick();
+      if (picked.cancelled) return;
+      if (!picked.content) throw new Error("The selected file is empty.");
+      const binary = atob(picked.content);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+      await onFile(new File([bytes], picked.name || "statement.csv", { type: picked.mime || "" }));
+    } catch (error) {
+      setFileError(error instanceof Error ? error.message : "Could not open the document picker. Try again.");
+    } finally { setPdfBusy(false); }
   };
 
   const rawRows: RawRow[] = useMemo(() => {
@@ -201,7 +233,7 @@ function Importer() {
         type,
         sourceCategory: ci >= 0 ? r[ci] : undefined,
       };
-    }).filter((r) => r.raw && r.amount > 0);
+    }).filter((r) => r.raw && r.amount > 0 && r.date);
   }, [rows, headers, mapping]);
 
   const duplicateInfo = useMemo(() => {
@@ -220,8 +252,8 @@ function Importer() {
   }, [rawRows, transactions]);
 
   const selectedRows = useMemo(
-    () => includeDuplicates ? rawRows : rawRows.filter((row) => !duplicateInfo.duplicateIndexes.has(row.sourceIndex)),
-    [includeDuplicates, rawRows, duplicateInfo],
+    () => rawRows.filter((row) => !savedIndexes.has(row.sourceIndex) && (includeDuplicates || !duplicateInfo.duplicateIndexes.has(row.sourceIndex))),
+    [includeDuplicates, rawRows, duplicateInfo, savedIndexes],
   );
 
   const startReview = async () => {
@@ -290,13 +322,14 @@ function Importer() {
           source: "import",
           createdAt: new Date(Date.now() - 24 * 3600 * 1000).toISOString(), // backdated → past edit window
         };
-        await addTransaction(tx);
+        await addTransaction(tx, { silent: true, confirmWrite: true });
+        setSavedIndexes((previous) => new Set(previous).add(r.sourceIndex));
         setCommittedCount((n) => n + 1);
       }
       setStep("confirm");
     } catch (e) {
       console.error("Import commit failed:", e);
-      alert("Some rows failed to import. Check the console.");
+      setFileError("Some entries could not be saved. Entries already saved will be skipped if you retry.");
     } finally {
       setCommitting(false);
     }
@@ -309,13 +342,14 @@ function Importer() {
     <div className="space-y-4">
       <Stepper current={step} />
 
+      {fileError && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{fileError}</p>}
       {step === "upload" && (
         <div className="rounded-2xl border border-dashed border-border bg-card p-6 text-center space-y-3">
           <Upload className="size-8 mx-auto text-muted-foreground" />
           <div className="text-sm font-medium">Upload a statement (CSV or PDF)</div>
           <div className="text-xs text-muted-foreground">A CSV with a date, description and amount, or the PDF statement from your bank. It is read on this phone and previewed before anything is saved.</div>
-          <input ref={fileRef} type="file" accept=".csv,text/csv,.pdf,application/pdf" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) onFile(f); e.target.value = ""; }} />
-          <button onClick={() => fileRef.current?.click()} disabled={pdfBusy} className="h-10 px-4 rounded-xl bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700 inline-flex items-center gap-2 disabled:opacity-50">
+          <input ref={fileRef} type="file" accept=".csv,text/csv,.pdf,application/pdf" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void onFile(f); e.target.value = ""; }} />
+          <button onClick={chooseFile} disabled={pdfBusy} className="h-10 px-4 rounded-xl bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700 inline-flex items-center gap-2 disabled:opacity-50">
             {pdfBusy ? <Loader2 className="size-4 animate-spin" /> : <Upload className="size-4" />} {pdfBusy ? "Reading…" : "Choose CSV or PDF"}
           </button>
           {pdfNeedsPw && pdfBuf && (
@@ -334,7 +368,7 @@ function Importer() {
       {step === "map" && (
         <div className="rounded-2xl border border-border bg-card p-4 space-y-3">
           <div className="text-sm font-semibold">Map your columns</div>
-          <div className="text-xs text-muted-foreground">Detected {rows.length} rows. Tell us which column is which.</div>
+          <div className="text-xs text-muted-foreground">Detected {rows.length} rows. Tell us which column is which. Dates without a valid day, month and year are skipped.</div>
           {pdfNote && <div className="text-xs text-sky-900 bg-sky-50 border border-sky-200 rounded-lg px-3 py-2">{pdfNote}</div>}
           <Field label="Date column" value={mapping.date} options={headers} onChange={(v) => setMapping({ ...mapping, date: v })} />
           <Field label="Description / merchant" value={mapping.description} options={headers} onChange={(v) => setMapping({ ...mapping, description: v })} />

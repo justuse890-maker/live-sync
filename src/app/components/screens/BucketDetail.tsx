@@ -1,3 +1,4 @@
+import { whereKept, keptInLabel, NOT_RECORDED, type KeptIn } from "../../lib/keptIn";
 import { useState, useEffect } from "react";
 import { useParams, useNavigate } from "react-router";
 import {
@@ -19,12 +20,22 @@ const iconMap: Record<string, any> = { Shield, Plane, Bike, Home, PiggyBank, Car
 export function BucketDetail({ onBack }: { onBack?: () => void }) {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { buckets, bucketContributions, addBucketContribution, updateBucket, archiveBucket, removeBucket } = useStore();
+  const { buckets, bucketContributions, addBucketContribution, updateBucket, archiveBucket, removeBucket, assets, refresh } = useStore();
   
   const bucket = buckets.find((b) => b.id === id);
   const [contribOpen, setContribOpen] = useState(false);
   const [contribAmt, setContribAmt] = useState("");
   const [contribNote, setContribNote] = useState("");
+  // Where the money being added is kept: an asset id, "cash", "bank" or "other" (the last two take a name).
+  const [keptChoice, setKeptChoice] = useState("");
+  const [keptName, setKeptName] = useState("");
+  const [contribError, setContribError] = useState("");
+  // Saying where older savings (recorded before this question existed) are kept.
+  const [placeOpen, setPlaceOpen] = useState(false);
+  const [placeChoice, setPlaceChoice] = useState("");
+  const [placeName, setPlaceName] = useState("");
+  const [placeError, setPlaceError] = useState("");
+  const [placeSaving, setPlaceSaving] = useState(false);
   const [loading, setLoading] = useState(false);
 
   // Edit Bucket State
@@ -57,6 +68,31 @@ export function BucketDetail({ onBack }: { onBack?: () => void }) {
   }
 
   const history = bucketContributions.filter((c) => c.bucketId === id).sort((a, b) => (a.date < b.date ? 1 : -1));
+  const kept = whereKept(history);
+  const unplaced = history.filter((h) => !h.keptIn);
+
+  const toKeptIn = (choice: string, name: string): KeptIn | null => {
+    const listed = assets.find((a) => a.id === choice);
+    if (listed) return { kind: "asset", assetId: listed.id, label: listed.name };
+    if (choice === "cash") return { kind: "cash", label: "Cash at home" };
+    if ((choice === "bank" || choice === "other") && name.trim()) return { kind: choice, label: name.trim() };
+    return null;
+  };
+
+  const savePlace = async () => {
+    const keptIn = toKeptIn(placeChoice, placeName);
+    if (!keptIn) { setPlaceError(placeChoice === "bank" ? "Enter the bank or account name" : placeChoice === "other" ? "Say where it is kept" : "Choose where this money is kept"); return; }
+    setPlaceSaving(true);
+    try {
+      for (const h of unplaced) await api.create("bucketContributions", { ...h, keptIn });
+      await refresh();
+      setPlaceOpen(false); setPlaceChoice(""); setPlaceName(""); setPlaceError("");
+    } catch {
+      setPlaceError("Could not save this. Try again.");
+    } finally {
+      setPlaceSaving(false);
+    }
+  };
 
   // Safely clean and normalize bucket fields for immediate display
   const clean = cleanBucketFields(bucket);
@@ -138,13 +174,21 @@ export function BucketDetail({ onBack }: { onBack?: () => void }) {
 
   const handleContribute = async () => {
     const amt = Number(contribAmt);
-    if (!amt || amt <= 0) return;
+    if (!amt || amt <= 0) { setContribError("Enter an amount above zero"); return; }
+    const listed = assets.find((a) => a.id === keptChoice);
+    const keptIn: KeptIn | null = listed
+      ? { kind: "asset", assetId: listed.id, label: listed.name }
+      : keptChoice === "cash" ? { kind: "cash", label: "Cash at home" }
+      : (keptChoice === "bank" || keptChoice === "other") && keptName.trim() ? { kind: keptChoice, label: keptName.trim() }
+      : null;
+    if (!keptIn) { setContribError(keptChoice === "bank" ? "Enter the bank or account name" : keptChoice === "other" ? "Say where it is kept" : "Choose where this money is kept"); return; }
     setLoading(true);
     try {
-      await addBucketContribution(bucket.id, amt, contribNote.trim() || undefined);
+      await addBucketContribution(bucket.id, amt, contribNote.trim() || undefined, undefined, keptIn);
       setContribOpen(false);
       setContribAmt("");
       setContribNote("");
+      setContribError("");
     } catch (e) {
       alert("Failed to add contribution");
     } finally {
@@ -364,6 +408,46 @@ export function BucketDetail({ onBack }: { onBack?: () => void }) {
             </div>
           </div>
 
+          {/* Where this money is */}
+          <div className="bg-card rounded-2xl border border-border p-4 space-y-3">
+            <div className="text-sm font-semibold text-foreground">Where this money is</div>
+            {kept.length === 0 ? (
+              <p className="text-[13px] text-muted-foreground">Nothing saved yet. When you add savings, you'll say where you kept them.</p>
+            ) : (
+              <div className="space-y-2">
+                {kept.map((k) => (
+                  <div key={k.label} className="flex items-start justify-between gap-3 text-sm">
+                    <span className="min-w-0"><span className="block truncate text-foreground">{k.label}</span><span className="block text-xs text-muted-foreground">{k.counted}</span></span>
+                    <span className="shrink-0 font-semibold text-foreground">{inr(k.amount)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {unplaced.length > 0 && (placeOpen ? (
+              <div className="space-y-2 border-t border-border pt-3">
+                <label htmlFor="place-old" className="block text-xs font-semibold text-muted-foreground">Where are the {inr(unplaced.reduce((a, h) => a + (Number(h.amount) || 0), 0))} not recorded kept?</label>
+                <select id="place-old" value={placeChoice} onChange={(e) => { setPlaceChoice(e.target.value); setPlaceName(""); setPlaceError(""); }} className="w-full rounded-xl border border-border bg-background px-3 py-3 text-sm outline-none">
+                  <option value="">Choose…</option>
+                  {assets.map((a) => <option key={a.id} value={a.id}>{a.name} (listed in Net worth)</option>)}
+                  <option value="bank">A bank account not listed</option>
+                  <option value="cash">Cash at home</option>
+                  <option value="other">Somewhere else</option>
+                </select>
+                {(placeChoice === "bank" || placeChoice === "other") && (
+                  <input value={placeName} onChange={(e) => { setPlaceName(e.target.value); setPlaceError(""); }} placeholder={placeChoice === "bank" ? "SBI savings account" : "Post office, a relative, a locker"} aria-label={placeChoice === "bank" ? "Bank or account name" : "Where it is kept"} className="w-full rounded-xl border border-border bg-background px-3 py-2.5 text-sm outline-none" />
+                )}
+                {placeError && <p role="alert" className="text-[13px] font-semibold text-destructive">{placeError}</p>}
+                <div className="flex gap-2">
+                  <button onClick={() => { setPlaceOpen(false); setPlaceError(""); }} className="flex-1 rounded-full bg-muted py-2.5 text-xs font-semibold text-foreground">Cancel</button>
+                  <button onClick={() => void savePlace()} disabled={placeSaving} className="flex-[2] rounded-full bg-primary py-2.5 text-xs font-semibold text-primary-foreground disabled:opacity-60">Save</button>
+                </div>
+              </div>
+            ) : (
+              <button onClick={() => setPlaceOpen(true)} className="w-full rounded-full border border-border py-2.5 text-xs font-semibold text-foreground">Say where the unrecorded savings are</button>
+            ))}
+            <p className="text-xs leading-relaxed text-muted-foreground">LiveSync does not hold or move money. This is your record of what you have set aside and where you put it. It is saved on this phone and works without internet.</p>
+          </div>
+
           {/* History */}
           <div className="bg-card rounded-2xl border border-border/60 shadow-sm overflow-hidden">
             <div className="px-5 py-4 border-b border-border/50 flex justify-between items-center bg-slate-50/50">
@@ -392,6 +476,7 @@ export function BucketDetail({ onBack }: { onBack?: () => void }) {
                         <div>
                           <div className="text-sm font-bold text-slate-800">Deposit</div>
                           <div className="text-xs text-muted-foreground">{formattedDate}</div>
+                          <div className="text-xs text-slate-600 mt-0.5 truncate max-w-[200px]">{h.keptIn ? `Kept in ${keptInLabel(h.keptIn)}` : NOT_RECORDED}</div>
                           {h.note && <div className="text-xs text-slate-500 mt-0.5 truncate max-w-[200px]">"{h.note}"</div>}
                         </div>
                       </div>
@@ -634,7 +719,7 @@ export function BucketDetail({ onBack }: { onBack?: () => void }) {
           <div className="fixed inset-0 bg-black/40 animate-in fade-in" />
           <div onClick={(e) => e.stopPropagation()} className="relative w-full bg-card rounded-t-3xl p-5 pb-8 animate-in slide-in-from-bottom duration-200 z-10 shadow-2xl">
             <div className="flex justify-between items-center mb-4">
-              <div className="font-display font-bold text-lg text-slate-800">Add to Bucket</div>
+              <div className="font-display font-bold text-lg text-slate-800">Add savings</div>
               <button disabled={loading} onClick={() => setContribOpen(false)} className="size-8 rounded-full bg-muted flex items-center justify-center disabled:opacity-50">
                 <X className="size-4" />
               </button>
@@ -655,6 +740,32 @@ export function BucketDetail({ onBack }: { onBack?: () => void }) {
               </div>
 
               <div>
+                <label htmlFor="kept-in" className="text-xs text-muted-foreground font-bold block mb-1">Where is this money kept?</label>
+                <select
+                  id="kept-in"
+                  value={keptChoice}
+                  onChange={(e) => { setKeptChoice(e.target.value); setKeptName(""); setContribError(""); }}
+                  className="w-full rounded-xl border border-border px-3 py-3 text-sm bg-background outline-none"
+                >
+                  <option value="">Choose…</option>
+                  {assets.map((a) => <option key={a.id} value={a.id}>{a.name} (listed in Net worth)</option>)}
+                  <option value="bank">A bank account not listed</option>
+                  <option value="cash">Cash at home</option>
+                  <option value="other">Somewhere else</option>
+                </select>
+                {(keptChoice === "bank" || keptChoice === "other") && (
+                  <input
+                    value={keptName}
+                    onChange={(e) => { setKeptName(e.target.value); setContribError(""); }}
+                    placeholder={keptChoice === "bank" ? "SBI savings account" : "Post office, a relative, a locker"}
+                    aria-label={keptChoice === "bank" ? "Bank or account name" : "Where it is kept"}
+                    className="mt-2 w-full rounded-xl border border-border px-3 py-2.5 text-sm bg-background outline-none"
+                  />
+                )}
+                <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">LiveSync doesn't move money. Put it there yourself, then record it here.</p>
+              </div>
+
+              <div>
                 <label className="text-xs text-muted-foreground font-bold block mb-1">Note (Optional)</label>
                 <input 
                   value={contribNote}
@@ -664,13 +775,15 @@ export function BucketDetail({ onBack }: { onBack?: () => void }) {
                 />
               </div>
 
+              {contribError && <p role="alert" className="text-[13px] font-semibold text-destructive">{contribError}</p>}
+
               <button 
                 onClick={handleContribute}
-                disabled={loading || !contribAmt || Number(contribAmt) <= 0}
+                disabled={loading}
                 className="w-full rounded-xl py-3.5 text-white font-bold flex items-center justify-center gap-2 transition active:scale-95 shadow-lg shadow-primary/20 disabled:opacity-50"
                 style={{ backgroundColor: color }}
               >
-                {loading ? "Adding..." : "Confirm Deposit"}
+                {loading ? "Saving…" : "Record savings"}
               </button>
             </div>
           </div>

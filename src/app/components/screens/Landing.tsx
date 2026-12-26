@@ -1,36 +1,48 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router";
-import { ArrowRight, Check, CreditCard, Loader2, Shield, TrendingUp, Zap } from "lucide-react";
+import { Link, useNavigate } from "react-router";
+import { ArrowRight, BriefcaseBusiness, Coffee, House, Loader2, Shield } from "lucide-react";
 import { api } from "../../lib/api";
 import { isInvestorDemo } from "../../lib/demo";
 import { notify } from "../../lib/notify";
 
-const CHAPTERS = [
+const spendingExamples = [
   {
-    title: "Every rupee, connected.",
-    body: "Bank accounts, credit cards, UPI, investments, insurance, gold, property — all in one honest view. No more guessing games.",
-    highlight: "All accounts in one place",
-    icon: CreditCard,
+    label: "Daily spending",
+    icon: Coffee,
+    description: "See how small purchases, travel, and outings add up over the month.",
+    rows: [
+      { title: "Chai and samosa", category: "Food", amount: "₹60" },
+      { title: "Metro to work", category: "Travel", amount: "₹45" },
+      { title: "Saturday movie", category: "Entertainment", amount: "₹450" },
+    ],
   },
   {
-    title: "AI reads the chaos.",
-    body: "₹8,200 silently drained by an unused subscription. ₹3,500 in 'Misc' was impulse shopping. We surface what you miss.",
-    highlight: "Wealth leakage detected",
-    icon: Zap,
+    label: "Household",
+    icon: House,
+    description: "Give regular household costs their own categories so they’re easy to find.",
+    rows: [
+      { title: "Weekly vegetables", category: "Grocery", amount: "₹780" },
+      { title: "Monthly rent", category: "Rent", amount: "₹15,000" },
+      { title: "School fees", category: "Tuition", amount: "₹3,200" },
+    ],
   },
   {
-    title: "Goals that move.",
-    body: "Emergency fund. Vacation. House down payment. We bucket your money, track progress, and nudge you forward.",
-    highlight: "Visual milestone tracking",
-    icon: TrendingUp,
-    progress: 68,
+    label: "Work expenses",
+    icon: BriefcaseBusiness,
+    description: "Keep the spending category and mark business purchases separately from personal ones.",
+    rows: [
+      { title: "Cab to a client meeting", category: "Travel", amount: "₹420" },
+      { title: "Lunch with a client", category: "Food", amount: "₹960" },
+      { title: "Printer supplies", category: "Shopping", amount: "₹1,250" },
+    ],
   },
 ];
 
-// ─────────────────────────────────────────────────────────────────
 export function Landing() {
   const navigate = useNavigate();
   const [mode, setMode] = useState<"signin" | "signup" | "forgot">("signin");
+  const [exampleIndex, setExampleIndex] = useState(0);
+  const example = spendingExamples[exampleIndex];
   const [cooldown, setCooldown] = useState(0);
   const [name, setName] = useState("");
   const [email, setEmail] = useState(isInvestorDemo ? "investor@livesync.app" : "");
@@ -40,7 +52,6 @@ export function Landing() {
   const [err, setErr] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const formRef = useRef<HTMLElement>(null);
-  const featuresRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -95,109 +106,89 @@ export function Landing() {
     formRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
   };
 
+  const openSignup = () => {
+    setMode(isInvestorDemo ? "signin" : "signup");
+    setErr(null);
+    setSuccess(null);
+    scrollToForm();
+  };
+
   return (
     <div className="flex-1 overflow-y-auto bg-background text-foreground">
-      {/* ── Header ─────────────────────────────────────────────── */}
-      <header className="sticky top-0 z-20 flex items-center justify-between border-b border-border/70 bg-background/85 px-5 py-3 backdrop-blur-lg">
-        <div className="flex items-center gap-2.5">
-          <span className="flex size-9 items-center justify-center rounded-full bg-primary">
-            <span className="size-3 rounded-full bg-white" />
+      <header className="sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur-lg">
+        <div className="mx-auto flex max-w-5xl items-center justify-between px-5 py-3">
+          <span className="flex items-center gap-2.5 text-sm font-bold">
+            <span aria-hidden="true" className="grid size-8 place-items-center rounded-xl bg-emerald-300 text-lg font-black text-emerald-950">L</span>
+            LiveSync AI
           </span>
-          <span className="text-[15px] font-semibold tracking-tight">LiveSyncAI</span>
-        </div>
-        <button onClick={scrollToForm} className="rounded-full bg-primary px-4 py-2 text-[13px] font-semibold text-primary-foreground">
-          Get app
-        </button>
-      </header>
-
-      {/* ── Hero ───────────────────────────────────────────────── */}
-      <section className="px-6 pt-14 pb-12 text-center">
-        <div className="fade-up inline-flex items-center gap-2 rounded-full border border-border bg-card px-3.5 py-1.5 shadow-sm">
-          <span className="dot-pulse size-1.5 rounded-full bg-emerald-500" />
-          <span className="eyebrow text-slate-600">Read-only • Encrypted • Ephemeral</span>
-        </div>
-
-        <h1 className="fade-up display-tight mt-7 text-[40px] font-bold text-slate-900" style={{ animationDelay: "80ms" }}>
-          Your money,
-          <span className="block font-normal text-slate-600">in plain language.</span>
-          <span className="mt-1 block text-[30px] font-normal text-slate-400">No jargon. No panic.</span>
-        </h1>
-
-        <p className="fade-up mx-auto mt-6 max-w-sm text-[15px] leading-relaxed text-muted-foreground" style={{ animationDelay: "160ms" }}>
-          LiveSync brings every account together and translates the chaos into clear actions — so you always know where you stand.
-        </p>
-
-        <div className="fade-up mt-8 flex items-center justify-center gap-3" style={{ animationDelay: "240ms" }}>
-          <button
-            onClick={() => featuresRef.current?.scrollIntoView({ behavior: "smooth" })}
-            className="inline-flex items-center gap-2 rounded-full bg-primary px-6 py-3.5 text-sm font-semibold text-primary-foreground"
-          >
-            Explore features <ArrowRight className="size-4" />
-          </button>
-          <button
-            onClick={scrollToForm}
-            className="rounded-full border border-border bg-card px-6 py-3.5 text-sm font-semibold text-slate-700 shadow-sm"
-          >
+          <button type="button" onClick={() => { setMode("signin"); setErr(null); setSuccess(null); scrollToForm(); }} className="rounded-full border border-border px-4 py-2 text-sm font-semibold">
             Sign in
           </button>
         </div>
-      </section>
+      </header>
 
-      {/* ── Features ────────────────────────────────────────────── */}
-      <section ref={featuresRef} className="px-5 pb-8">
-        <div className="mb-6 text-center">
-          <p className="eyebrow text-slate-400">What LiveSync gives you</p>
-          <div className="mx-auto mt-3 h-px w-16 bg-border" />
-        </div>
-        <div className="space-y-4">
-          {CHAPTERS.map((c, i) => {
-            const Icon = c.icon;
-            return (
-              <article
-                key={c.title}
-                className="fade-up relative overflow-hidden rounded-3xl border border-border bg-card p-6 shadow-[var(--shadow-card)]"
-                style={{ animationDelay: `${i * 90}ms` }}
-              >
-                <span className="pointer-events-none absolute -right-10 -top-10 size-36 rounded-full bg-indigo-50" />
-                <div className="relative flex items-start justify-between gap-3">
-                  <span className="flex size-12 items-center justify-center rounded-full border border-indigo-100 bg-indigo-50">
-                    <Icon className="size-5 text-indigo-600" />
-                  </span>
-                  <span className="rounded-full border border-indigo-100 bg-indigo-50/80 px-3 py-1.5 text-xs font-semibold text-indigo-700">
-                    {c.highlight}
-                  </span>
-                </div>
-                <h3 className="relative mt-6 text-lg font-bold tracking-tight text-slate-900">{c.title}</h3>
-                <p className="relative mt-2 text-[15px] leading-relaxed text-muted-foreground">{c.body}</p>
-                {c.progress != null && (
-                  <div className="relative mt-5">
-                    <div className="h-2 overflow-hidden rounded-full bg-slate-100">
-                      <div className="bar-grow h-full rounded-full bg-primary" style={{ width: `${c.progress}%` }} />
-                    </div>
-                    <p className="mt-2 text-xs font-medium text-muted-foreground">{c.progress}% to emergency fund</p>
-                  </div>
-                )}
-              </article>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* ── Privacy note ────────────────────────────────────────── */}
-      <section className="px-5 pb-8">
-        <div className="flex items-start gap-3 rounded-3xl border border-border bg-card p-5">
-          <Shield className="mt-0.5 size-4 shrink-0 text-emerald-600" />
-          <p className="text-[13px] leading-relaxed text-muted-foreground">
-            We never sell your data. All connections are read-only and encrypted. AI processes your data ephemerally — nothing is stored on our servers.{" "}
-            <button type="button" onClick={() => navigate("/privacy-policy")} className="font-semibold text-slate-900 underline underline-offset-2">
-              Review Privacy Policy
+      <section className="bg-[#102820] text-[#f2f8ed]">
+        <div className="mx-auto grid max-w-5xl gap-9 px-5 py-12 md:grid-cols-2 md:items-center md:gap-12 md:px-8 md:py-20">
+          <div>
+            <p className="text-sm font-semibold text-[#a7edbf]">AI-assisted expense tracking</p>
+            <h1 className="display-tight mt-4 text-[clamp(2.55rem,6vw,4.5rem)] font-bold leading-[1.04]">
+              Know where every rupee goes.
+            </h1>
+            <p className="mt-5 max-w-md text-base leading-relaxed text-[#c4d9cc]">
+              Track a ₹60 snack, a weekend outing, or a client cab. Speak an expense or scan a receipt, then review the details and category before you save.
+            </p>
+            <button type="button" onClick={openSignup} className="mt-7 inline-flex min-h-11 items-center gap-2 rounded-full bg-[#b5f4c3] px-5 py-3 text-sm font-bold text-[#102820] hover:bg-white">
+              {isInvestorDemo ? "Open investor demo" : "Start tracking"} <ArrowRight aria-hidden="true" className="size-4" />
             </button>
-          </p>
+          </div>
+
+          <section aria-labelledby="spending-example" className="rounded-3xl border border-white/15 bg-[#19392e] p-4 sm:p-6">
+            <h2 id="spending-example" className="text-xl font-semibold">Explore sample expenses</h2>
+            <div role="group" aria-label="Spending examples" className="mt-4 flex flex-wrap gap-2">
+              {spendingExamples.map(({ label, icon: Icon }, index) => (
+                <button key={label} type="button" aria-pressed={exampleIndex === index} onClick={() => setExampleIndex(index)} className={`inline-flex min-h-10 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold ${exampleIndex === index ? "border-[#b5f4c3] bg-[#b5f4c3] text-[#102820]" : "border-white/30 text-white hover:bg-white/10"}`}>
+                  <Icon aria-hidden="true" className="size-3.5" /> {label}
+                </button>
+              ))}
+            </div>
+            <div aria-live="polite">
+              <p className="mt-4 text-sm leading-relaxed text-[#c4d9cc]">{example.description}</p>
+              <ul className="mt-4 divide-y divide-white/15 overflow-hidden rounded-2xl bg-[#102820] px-4">
+                {example.rows.map(({ title, category, amount }) => (
+                  <li key={title} className="flex items-center justify-between gap-3 py-3">
+                    <div>
+                      <p className="text-sm font-semibold">{title}</p>
+                      <p className="mt-0.5 text-xs text-[#a7edbf]">{category}{exampleIndex === 2 && " · Business"}</p>
+                    </div>
+                    <p className="shrink-0 text-sm font-semibold tabular-nums">{amount}</p>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <section className="mx-auto max-w-5xl px-5 py-10 md:px-8 md:py-14">
+        <h2 className="display-tight text-2xl font-bold md:text-3xl">From a receipt to your monthly breakdown</h2>
+        <div className="mt-5 grid gap-3 md:grid-cols-3">
+          <article className="rounded-2xl border border-border bg-card p-5">
+            <h3 className="font-bold">Capture the details</h3>
+            <p className="mt-2 text-sm leading-relaxed text-muted-foreground">Enter an expense yourself, dictate it, or scan a receipt. Review the merchant, amount, and date before saving.</p>
+          </article>
+          <article className="rounded-2xl border border-border bg-card p-5">
+            <h3 className="font-bold">Put it in the right category</h3>
+            <p className="mt-2 text-sm leading-relaxed text-muted-foreground">Keep snacks under Food and movie tickets under Entertainment. Edit the category when the suggestion misses.</p>
+          </article>
+          <article className="rounded-2xl border border-border bg-card p-5">
+            <h3 className="font-bold">See what adds up</h3>
+            <p className="mt-2 text-sm leading-relaxed text-muted-foreground">Search by merchant, note, or category in Activity. Switch to the visual breakdown to see where your money went that month.</p>
+          </article>
         </div>
       </section>
 
       {/* ── Auth ────────────────────────────────────────────────── */}
-      <section ref={formRef} id="landing-form" className="px-5 pb-10">
+      <section ref={formRef} id="landing-form" className="mx-auto max-w-lg px-5 pb-10">
         <div className="rounded-3xl border border-border bg-card p-6 shadow-[var(--shadow-card)]">
           {!isInvestorDemo && mode !== "forgot" && (
             <div className="relative mb-6 grid grid-cols-2 rounded-full bg-slate-100 p-1">
@@ -222,7 +213,7 @@ export function Landing() {
             {isInvestorDemo ? "Investor demo" : mode === "signup" ? "Create your account" : mode === "forgot" ? "Reset your password" : "Welcome back"}
           </h2>
           <p className="mt-1.5 text-sm text-muted-foreground">
-            {isInvestorDemo ? "Explore a sample financial profile — no real data." : mode === "signup" ? "Start your financial story today." : mode === "forgot" ? "Enter your email and we'll send you a link to choose a new password." : "Sign in to continue your journey."}
+            {isInvestorDemo ? "Explore a sample financial profile — no real data." : mode === "signup" ? "Create an account to start tracking your expenses." : mode === "forgot" ? "Enter your email and we'll send you a link to choose a new password." : "Sign in to view your expenses."}
           </p>
 
           <div className="mt-5 space-y-4">
@@ -239,16 +230,26 @@ export function Landing() {
           </div>
 
           {mode === "signup" && (
-            <button type="button" onClick={() => setAgreeTerms(!agreeTerms)} className="mt-4 flex w-full items-start gap-2.5 text-left">
-              <span className={`mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border transition-colors ${agreeTerms ? "border-primary bg-primary" : "border-slate-300 bg-card"}`}>
-                {agreeTerms && <Check className="size-2.5 text-primary-foreground" strokeWidth={3} />}
-              </span>
-              <span className="text-[12px] leading-relaxed text-muted-foreground">
-                I agree to the{" "}
-                <span onClick={(e) => { e.stopPropagation(); navigate("/terms"); }} className="font-semibold text-slate-900 underline">Terms & Conditions</span>{" "}and{" "}
-                <span onClick={(e) => { e.stopPropagation(); navigate("/privacy-policy"); }} className="font-semibold text-slate-900 underline">Privacy Policy</span>.
-              </span>
-            </button>
+            <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              <label className="flex min-h-11 cursor-pointer items-center gap-2.5">
+                <input
+                  type="checkbox"
+                  checked={agreeTerms}
+                  onChange={(event) => setAgreeTerms(event.target.checked)}
+                  aria-describedby="signup-policies"
+                  className="size-4 shrink-0 accent-primary"
+                />
+                <span>I agree to the terms and privacy policy</span>
+              </label>
+              <div id="signup-policies" className="flex flex-wrap gap-x-3">
+                <Link to="/terms" target="_blank" rel="noopener noreferrer" className="font-semibold text-foreground underline">
+                  Terms &amp; Conditions
+                </Link>
+                <Link to="/privacy-policy" target="_blank" rel="noopener noreferrer" className="font-semibold text-foreground underline">
+                  Privacy Policy
+                </Link>
+              </div>
+            </div>
           )}
 
           {err && <div role="alert" className="ls-rise mt-4 rounded-2xl border border-rose-100 bg-rose-50 p-3 text-xs leading-relaxed text-rose-600">{err}</div>}

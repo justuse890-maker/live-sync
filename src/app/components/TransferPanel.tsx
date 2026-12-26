@@ -9,9 +9,9 @@ import { localISO } from "../lib/intelligence";
 import { clearTransfer } from "../lib/transfers";
 import { MoneyFlow, SuccessBurst } from "./FlowFx";
 
-type Acct = { id: string; bank: string; accountType?: string; maskedNumber?: string };
+type Acct = { id: string; bank: string; accountType?: string; maskedNumber?: string; purpose?: string };
 export const CASH = "__cash__";
-export const acctLabel = (a: Acct) => `${a.bank}${a.maskedNumber ? ` ${a.maskedNumber}` : ""}`;
+export const acctLabel = (a: Acct) => `${a.bank}${a.maskedNumber ? ` ${a.maskedNumber}` : ""}${a.purpose?.trim() ? ` · ${a.purpose.trim()}` : ""}`;
 
 export function useAccounts() {
   const [accounts, setAccounts] = useState<Acct[]>([]);
@@ -100,10 +100,10 @@ export function AddTransferSheet({ open, onClose }: { open: boolean; onClose: ()
     } finally { setBusy(false); }
   };
 
-  const Select = ({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder: string }) => (
-    <select value={value} onChange={(e) => onChange(e.target.value)} className="w-full h-11 rounded-xl border border-border bg-background px-3 text-sm">
+  const Select = ({ value, onChange, placeholder, unavailable, label }: { value: string; onChange: (v: string) => void; placeholder: string; unavailable: string; label: string }) => (
+    <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value)} className="w-full h-11 rounded-xl border border-border bg-background px-3 text-sm">
       <option value="">{placeholder}</option>
-      {options.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+      {options.map((o) => <option key={o.id} value={o.id} disabled={o.id === unavailable}>{o.label}</option>)}
     </select>
   );
 
@@ -125,12 +125,12 @@ export function AddTransferSheet({ open, onClose }: { open: boolean; onClose: ()
           </div>
           <input inputMode="decimal" placeholder="Amount (₹)" value={amount} onChange={(e) => setAmount(sanitizeAmountInput(e.target.value))} className="w-full h-12 rounded-xl border border-border bg-background px-3 text-lg font-bold" />
           <div className="grid grid-cols-2 gap-2">
-            <div><div className="text-[10px] font-bold uppercase text-muted-foreground mb-1">From</div><Select value={from} onChange={setFrom} placeholder="Choose" /></div>
-            <div><div className="text-[10px] font-bold uppercase text-muted-foreground mb-1">To</div><Select value={to} onChange={setTo} placeholder="Choose" /></div>
+            <div><div className="text-[10px] font-bold uppercase text-muted-foreground mb-1">From</div><Select value={from} onChange={setFrom} placeholder="Choose source" unavailable={to} label="Transfer from" /></div>
+            <div><div className="text-[10px] font-bold uppercase text-muted-foreground mb-1">To</div><Select value={to} onChange={setTo} placeholder="Choose destination" unavailable={from} label="Transfer to" /></div>
           </div>
           {same && <div className="text-xs text-rose-600 flex items-center gap-1"><X className="size-3" /> Choose two different places</div>}
           <MoneyFlow from={label(from)} to={label(to)} active={valid} />
-          {accounts.length === 0 && <div className="text-[11px] text-muted-foreground">Tip: add your bank accounts in Profile → Accounts so transfers show which account they touch.</div>}
+          {accounts.length === 0 && <div className="text-[11px] text-muted-foreground">Add a bank account in Profile → Accounts to transfer between that account and Cash in hand.</div>}
           <input type="date" value={date} max={localISO()} onChange={(e) => setDate(e.target.value)} className="w-full h-11 rounded-xl border border-border bg-background px-3 text-sm" />
           <button disabled={!valid || busy} onClick={submit} className="w-full h-12 rounded-xl bg-[#1E3A8A] text-white font-bold disabled:opacity-40 active:scale-[0.98]">
             {busy ? "Saving…" : "Save transfer"}
@@ -180,11 +180,12 @@ export function TransferPicker({ from, to, onFrom, onTo }: { from: string; to: s
     <div className="space-y-2 mb-4">
       <div className="grid grid-cols-2 gap-2">
         <div><div className="text-[10px] font-bold uppercase text-muted-foreground mb-1">From</div>
-          <select value={from} onChange={(e) => onFrom(e.target.value)} className={cls}><option value="">Choose</option>{options.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}</select></div>
+          <select aria-label="Transfer from" value={from} onChange={(e) => onFrom(e.target.value)} className={cls}><option value="">Choose source</option>{options.map((o) => <option key={o.id} value={o.id} disabled={o.id === to}>{o.label}</option>)}</select></div>
         <div><div className="text-[10px] font-bold uppercase text-muted-foreground mb-1">To</div>
-          <select value={to} onChange={(e) => onTo(e.target.value)} className={cls}><option value="">Choose</option>{options.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}</select></div>
+          <select aria-label="Transfer to" value={to} onChange={(e) => onTo(e.target.value)} className={cls}><option value="">Choose destination</option>{options.map((o) => <option key={o.id} value={o.id} disabled={o.id === from}>{o.label}</option>)}</select></div>
       </div>
       {from && from === to && <div className="text-xs text-rose-600">Choose two different places</div>}
+      {accounts.length === 0 && <p className="text-xs text-muted-foreground">Add a bank account in Profile → Accounts to transfer between it and Cash in hand.</p>}
       <div className="text-[11px] text-muted-foreground">Moving your own money isn’t income or spending, so it won’t change your totals.</div>
     </div>
   );

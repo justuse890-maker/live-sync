@@ -53,7 +53,10 @@ export async function requestNotificationPermission(): Promise<PermissionState> 
           await (LocalNotifications as any).changeExactNotificationSetting?.();
         }
       } catch { /* older Android — not needed */ }
-      if (p.display === "granted") lastSignature = ""; // permission just changed: the next sync must really schedule
+      if (p.display === "granted") {
+        lastSignature = "";
+        window.dispatchEvent(new Event("ls-reminder-prefs"));
+      }
       return p.display === "granted" ? "granted" : "denied";
     } catch { return "unsupported"; }
   }
@@ -108,6 +111,17 @@ function alertTimesFor(o: Obligation, now: Date): TimedAlert[] {
 
 let lastSignature = "";
 
+function receivableReminders(store: StoreLike, now: Date, horizonDays: number, overdueDays: number): Obligation[] {
+  const start = now.getTime() - overdueDays * 86400000;
+  const end = now.getTime() + horizonDays * 86400000;
+  return store.loans.flatMap((loan) => {
+    if (loan.direction !== "lent" || loan.settled || !loan.repayBy) return [];
+    const dueAt = new Date(loan.repayBy.length === 10 ? `${loan.repayBy}T09:00:00` : loan.repayBy);
+    if (!Number.isFinite(dueAt.getTime()) || dueAt.getTime() < start || dueAt.getTime() > end) return [];
+    return [{ id: `receivable:${loan.id}`, source: "note" as const, title: `Follow up with ${loan.person} about ₹${loan.amount.toLocaleString("en-IN")}`, dueAt, overdue: dueAt < now, screen: "loans" as const }];
+  });
+}
+
 type PlanItem = { at: Date; key: string; title: string; body: string; cycle: number; screen: string; noteId: string | null; tier: Tier };
 
 /** Everything that should ring on the phone, soonest cycle first so no reminder loses its next alert to the cap. */
@@ -115,8 +129,8 @@ export function buildPlan(store: StoreLike & { notes?: Note[] }, now: Date): Pla
   // Bills and reminders the user created are planned per note (several cycles ahead, custom lead days and time).
   const fromNotes: PlanItem[] = (store.notes ?? []).flatMap((n) => planForNote(n, now).map((a) => ({ ...a, screen: "notes", noteId: n.id, tier: tierForAlert({ kind: "heads-up", source: "note" }) })));
   // EMIs, subscriptions, cards, insurance, household and society items keep the standard heads-up + due alert.
-  const fromOthers: PlanItem[] = buildObligations(store, 45, 0, now)
-    .filter((o) => o.source !== "note" && o.source !== "bill")
+  const fromOthers: PlanItem[] = [...buildObligations(store, 45, 0, now), ...receivableReminders(store, now, 45, 0)]
+    .filter((o) => (o.source !== "note" || o.id.startsWith("receivable:")) && o.source !== "bill")
     .flatMap((o) => alertTimesFor(o, now).map((a) => ({ ...a, cycle: 0, screen: o.screen as string, noteId: o.noteId ?? null })));
   return [...fromNotes, ...fromOthers]
     .sort((a, b) => a.cycle - b.cycle || a.at.getTime() - b.at.getTime())
@@ -124,7 +138,14 @@ export function buildPlan(store: StoreLike & { notes?: Note[] }, now: Date): Pla
     .sort((a, b) => a.at.getTime() - b.at.getTime());
 }
 
-export async function syncNotifications(store: StoreLike) {
+let syncQueue: Promise<void> = Promise.resolve();
+
+export function syncNotifications(store: StoreLike, force = false): Promise<void> {
+  syncQueue = syncQueue.catch(() => {}).then(() => { if (force) lastSignature = ""; return syncNotificationsNow(store); });
+  return syncQueue;
+}
+
+async function syncNotificationsNow(store: StoreLike) {
   const now = new Date();
   const enabled = reminderPrefs.enabled;
   const plan = enabled ? buildPlan(store as any, now) : [];
@@ -132,8 +153,6 @@ export async function syncNotifications(store: StoreLike) {
   // Skip the native round-trip when nothing changed.
   const signature = JSON.stringify([enabled, store.notificationSound, plan.map((p) => [p.key, p.at.getTime(), p.body, p.tier])]);
   if (signature === lastSignature) return;
-  lastSignature = signature;
-
   if (!isNative()) return; // web: the in-app ticker (startReminderTicker) handles alerts while open
 
   try {
@@ -165,9 +184,10 @@ export async function syncNotifications(store: StoreLike) {
     // Replace everything we scheduled before (ids are stable hashes).
     const pending = await LocalNotifications.getPending();
     if (pending.notifications.length) {
-      await LocalNotifications.cancel({ notifications: pending.notifications.map((n) => ({ id: n.id })) });
+      const managed = pending.notifications.filter((n) => (n.extra as { key?: string } | undefined)?.key);
+      if (managed.length) await LocalNotifications.cancel({ notifications: managed.map((n) => ({ id: n.id })) });
     }
-    if (!plan.length) return;
+    if (!plan.length) { lastSignature = signature; return; }
 
     await LocalNotifications.schedule({
       notifications: plan.map((p) => ({
@@ -180,7 +200,9 @@ export async function syncNotifications(store: StoreLike) {
         extra: { screen: p.screen, noteId: p.noteId, key: p.key },
       })),
     });
+    lastSignature = signature;
   } catch (err) {
+    lastSignature = "";
     console.warn("Failed to schedule local notifications:", err);
   }
 }
@@ -215,6 +237,7 @@ export async function initNotificationListeners(navigate: (path: string) => void
       if (extra.screen) navigate(extra.noteId ? `/${extra.screen}?note=${extra.noteId}` : `/${extra.screen}`);
     });
   } catch (e) {
+    listenersReady = false;
     console.warn("Notification listeners failed", e);
   }
 }
@@ -236,8 +259,9 @@ export function startReminderTicker(getStore: () => StoreLike & { notes: Note[] 
   const check = () => {
     const now = new Date();
     const store = getStore();
+    if (!reminderPrefs.enabled) return;
     const fired = firedSet();
-    const list = buildObligations(store, 0, 0.02, now); // due within the last ~30 min
+    const list = [...buildObligations(store, 0, 0.02, now), ...receivableReminders(store, now, 0, 0.02)]; // due within the last ~30 min
     for (const o of list) {
       if (!o.overdue) continue;
       const key = `${o.id}@${o.dueAt.getTime()}`;

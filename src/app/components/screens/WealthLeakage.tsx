@@ -4,7 +4,8 @@ import {
   Landmark, Car, PiggyBank, CreditCard, Info,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
-import { Header, Screen } from "../Shell";
+import { Screen } from "../Shell";
+import { AnswerHeader, Big, Caption, Glass, TINT, WarmPage } from "../glass";
 import { useStore } from "../../store";
 import { inr } from "../types";
 import { useLeakFixes } from "../../lib/useLeakFixes";
@@ -61,28 +62,15 @@ export function WealthLeakage({ onBack, onUpgrade }: { onBack: () => void; onUpg
   );
 
   return (
-    <>
-      <Header title="Wealth Leakage" subtitle="Where money quietly escapes" showBack onBack={onBack} />
+    <WarmPage tint={TINT.rose}>
+      <AnswerHeader title="What's leaking?" say={leaks.length ? "small holes, but they add up" : "no holes that I can see"} mood={leaks.length ? "concerned" : "happy"} onBack={onBack} />
       <Screen>
         <div className="px-5 pt-4 space-y-4">
-          {/* Hero */}
-          <div className="rounded-2xl bg-gradient-to-br from-rose-600 to-rose-700 text-white p-5">
-            <div className="flex items-center gap-2">
-              <Droplets className="size-5" />
-              <div className="text-sm" style={{ fontWeight: 700 }}>Annual leakage detected</div>
-            </div>
-            <div className="font-display mt-2" style={{ fontSize: 32, fontWeight: 700 }}>
-              {inr(Math.round(totalAnnual))}
-            </div>
-            <div className="text-xs text-white/85 mt-2 flex items-center gap-1.5">
-              <Sparkles className="size-3.5" /> Invested at 12% for 10 yrs → {inr(Math.round(tenYearCost))}
-            </div>
-            <div className="mt-3 grid grid-cols-3 gap-2 text-center">
-              <Stat label="Issues" value={leaks.length.toString()} />
-              <Stat label="High" value={leaks.filter((l) => l.severity === "high").length.toString()} />
-              <Stat label="Categories" value={Object.keys(grouped).length.toString()} />
-            </div>
-          </div>
+          <Glass label="Money you could keep">
+            <Caption left="Could be saved each month" right={`${inr(Math.round(totalAnnual))} a year`} />
+            <Big>{inr(Math.round(totalAnnual / 12))}</Big>
+            <p className="text-sm text-muted-foreground">{leaks.length} {leaks.length === 1 ? "place" : "places"} found{totalAnnual > 0 ? ` · invested at 12% for 10 years, about ${inr(Math.round(tenYearCost))}` : ""}</p>
+          </Glass>
 
           {/* Money already won back */}
           {fixed.length > 0 && (
@@ -220,16 +208,7 @@ export function WealthLeakage({ onBack, onUpgrade }: { onBack: () => void; onUpg
           </PremiumLock>
         </div>
       </Screen>
-    </>
-  );
-}
-
-function Stat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-xl bg-white/10 backdrop-blur-sm py-1.5">
-      <div className="text-base" style={{ fontWeight: 700 }}>{value}</div>
-      <div className="text-[10px] uppercase tracking-wider opacity-80" style={{ fontWeight: 600 }}>{label}</div>
-    </div>
+    </WarmPage>
   );
 }
 

@@ -1,3 +1,5 @@
+import { matchingBucket } from "../../lib/goalMove";
+import { notify } from "../../lib/notify";
 import { useState, useMemo } from "react";
 import { SavingsAdvisor } from "../SavingsAdvisor";
 import { SavingsPlan, VEHICLES } from "../../lib/savingsAdvisor";
@@ -35,7 +37,30 @@ import { SalarySplitSheet } from "../SalarySplit";
 import { BUCKET_KINDS, BucketKind } from "../../lib/salarySplit";
 
 export function BucketsList({ onBack }: { onBack?: () => void }) {
-  const { buckets, addBucket, removeBucket, archiveBucket, bucketContributions, addBucketContribution } = useStore();
+  const { buckets, addBucket, removeBucket, archiveBucket, bucketContributions, addBucketContribution, goals, removeGoal, updateBucket } = useStore();
+  const [movingGoal, setMovingGoal] = useState<string | null>(null);
+
+  // Goals made on the older Goals screen. Moving one merges it into a matching goal if there is one (the store
+  // keeps only one goal per name and target), and the old copy is removed only after its savings are stored.
+  const moveOldGoal = async (g: { id: string; name: string; target: number; current: number; deadline?: string }) => {
+    if (movingGoal) return;
+    setMovingGoal(g.id);
+    try {
+      let target = matchingBucket(buckets, { name: g.name, target: Number(g.target) || 0 });
+      if (target && target.status === "archived") await updateBucket({ ...target, status: "active" });
+      if (!target) target = await addBucket({ name: g.name, targetAmount: Number(g.target) || 0, targetDate: g.deadline || undefined, iconOrColor: "PiggyBank:#1E40AF", kind: "goal" } as any);
+      if (!target) { notify.error("Could not move this goal", "Nothing was changed. Try again."); return; }
+      if (Number(g.current) > 0) {
+        const saved = await addBucketContribution(target.id, Number(g.current), "Moved from an older goal");
+        if (!saved) { notify.error("Could not move this goal", "Nothing was removed. Try again."); return; }
+      }
+      await removeGoal(g.id);
+      notify.success("Goal moved", g.name);
+    } finally {
+      setMovingGoal(null);
+    }
+  };
+
   const navigate = useNavigate();
   const [addOpen, setAddOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -179,7 +204,7 @@ export function BucketsList({ onBack }: { onBack?: () => void }) {
 
   return (
     <>
-      <Header title="Goal Buckets" subtitle={`${activeBuckets.length} active`} showBack={!!onBack} onBack={onBack} />
+      <Header title="Goals" subtitle={`${activeBuckets.length} active`} showBack={!!onBack} onBack={onBack} />
       <Screen>
         <div className="px-5 pt-4 space-y-4 pb-24">
           
@@ -234,13 +259,28 @@ export function BucketsList({ onBack }: { onBack?: () => void }) {
             </button>
           )}
 
+          {goals.length > 0 && (
+            <div className="rounded-2xl border border-border bg-card p-4 space-y-3">
+              <div>
+                <div className="text-sm font-semibold text-foreground">Older goals</div>
+                <p className="text-xs leading-relaxed text-muted-foreground">These were made on the earlier Goals screen. Move them here to keep everything in one list. Nothing is lost.</p>
+              </div>
+              {goals.map((g) => (
+                <div key={g.id} className="flex items-center justify-between gap-3 text-sm">
+                  <span className="min-w-0"><span className="block truncate font-semibold text-foreground">{g.name}</span><span className="block text-xs text-muted-foreground">{inr(Number(g.current) || 0)} of {inr(Number(g.target) || 0)}</span></span>
+                  <button onClick={() => void moveOldGoal(g)} disabled={movingGoal !== null} className="shrink-0 rounded-full bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground disabled:opacity-60">{movingGoal === g.id ? "Moving…" : "Move here"}</button>
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* Trigger Create Bucket */}
           <button
             onClick={() => setAddOpen(true)}
             className="w-full rounded-2xl border-2 border-dashed border-border hover:border-primary/50 text-muted-foreground hover:text-primary py-3.5 flex items-center justify-center gap-2 transition bg-card hover:bg-primary/5 active:scale-[0.99]"
           >
             <Plus className="size-4" />
-            <span className="text-sm font-bold">Create a new goal bucket</span>
+            <span className="text-sm font-bold">Create a new goal</span>
           </button>
 
           {/* Buckets List */}
@@ -365,26 +405,33 @@ export function BucketsList({ onBack }: { onBack?: () => void }) {
 
       {/* Create Bucket Modal */}
       {addOpen && (
-        <div className="fixed inset-0 z-50 flex items-end" onClick={() => !isSaving && setAddOpen(false)}>
+        <div className="fixed inset-0 z-50 flex items-end justify-center" role="dialog" aria-modal="true" aria-labelledby="create-goal-title" onClick={() => !isSaving && setAddOpen(false)}>
           <div className="fixed inset-0 bg-black/40 animate-in fade-in" />
           <div
             onClick={(e) => e.stopPropagation()}
-            className="relative w-full bg-card rounded-t-3xl p-5 pb-8 animate-in slide-in-from-bottom duration-200 max-h-[90vh] overflow-y-auto z-10 shadow-2xl"
+            className="relative z-10 max-h-[94vh] w-full max-w-xl overflow-y-auto rounded-t-[30px] bg-[#f7f7fb] p-5 pb-8 shadow-2xl animate-in slide-in-from-bottom duration-200"
           >
-            <div className="flex justify-between items-center mb-4 sticky top-0 bg-card py-2 z-10 border-b border-border/40">
-              <div className="font-display font-bold text-lg text-slate-800">Create Goal Bucket</div>
+            <div className="sticky top-0 z-10 -mx-5 -mt-5 mb-5 flex items-center justify-between bg-[#f7f7fb]/95 px-5 py-4 backdrop-blur">
+              <div><p className="text-xs font-semibold text-[#6259ae]">YOUR SAVINGS</p><h2 id="create-goal-title" className="font-display text-xl font-bold text-slate-900">Create a goal</h2></div>
               <button
                 onClick={() => !isSaving && setAddOpen(false)}
-                className="size-8 rounded-full bg-muted flex items-center justify-center text-slate-500 hover:text-slate-800"
+                aria-label="Close create goal"
+                disabled={isSaving}
+                className="size-11 rounded-full bg-white flex items-center justify-center text-slate-500 hover:text-slate-800"
               >
                 <X className="size-4" />
               </button>
             </div>
 
             <div className="space-y-4">
+              <div className="rounded-[24px] bg-[#eceafb] p-4 text-[#35316d]">
+                <div className="flex items-center gap-3"><span className="grid size-11 place-items-center rounded-2xl bg-white"><PiggyBank className="size-5" aria-hidden /></span><div><p className="text-sm font-bold">Make room for what matters</p><p className="mt-0.5 text-xs leading-relaxed">Set a target and track your progress over time.</p></div></div>
+              </div>
+              <div className="rounded-[24px] bg-white p-4 space-y-4 shadow-sm">
               <div>
-                <label className="text-xs text-muted-foreground font-bold block mb-1">Bucket Name</label>
+                <label htmlFor="goal-name" className="text-sm text-slate-700 font-semibold block mb-1.5">Goal name <span className="text-rose-600">*</span></label>
                 <input
+                  id="goal-name"
                   value={formName}
                   onChange={(e) => setFormName(e.target.value)}
                   placeholder="e.g. Travel, New House, Emergency Fund"
@@ -393,10 +440,12 @@ export function BucketsList({ onBack }: { onBack?: () => void }) {
               </div>
 
               <div>
-                <label className="text-xs text-muted-foreground font-bold block mb-1">Target Amount (₹)</label>
+                <label htmlFor="goal-target" className="text-sm text-slate-700 font-semibold block mb-1.5">Target amount <span className="text-rose-600">*</span></label>
                 <input
+                  id="goal-target"
                   type="number"
                   inputMode="decimal"
+                  min="0"
                   value={formTarget}
                   onChange={(e) => setFormTarget(e.target.value)}
                   placeholder="e.g. 50000"
@@ -414,7 +463,7 @@ export function BucketsList({ onBack }: { onBack?: () => void }) {
               {/* Target Date Input with Real Validation and Quick Presets */}
               <div>
                 <div className="flex justify-between items-center mb-1">
-                  <label className="text-xs text-muted-foreground font-bold">Target Date (Milestone Deadline)</label>
+                  <label htmlFor="goal-date" className="text-sm text-slate-700 font-semibold">Target date <span className="font-normal text-muted-foreground">(optional)</span></label>
                   {formDeadline && (
                     <button
                       type="button"
@@ -427,6 +476,7 @@ export function BucketsList({ onBack }: { onBack?: () => void }) {
                 </div>
 
                 <input
+                  id="goal-date"
                   type="date"
                   min={todayStr}
                   max="2099-12-31"
@@ -492,6 +542,11 @@ export function BucketsList({ onBack }: { onBack?: () => void }) {
                 )}
               </div>
 
+              </div>
+
+              <details className="rounded-[24px] bg-white p-4 shadow-sm">
+                <summary className="cursor-pointer text-sm font-bold text-slate-900">Planning and appearance <span className="font-normal text-muted-foreground">· optional</span></summary>
+                <div className="mt-4 space-y-4">
               <SavingsAdvisor
                 name={formName}
                 targetAmount={Number(formTarget) || 0}
@@ -518,7 +573,7 @@ export function BucketsList({ onBack }: { onBack?: () => void }) {
                 <label className="text-xs text-muted-foreground font-bold block mb-1">What is this bucket for?</label>
                 <div className="flex flex-wrap gap-1.5">
                   {BUCKET_KINDS.map((k) => (
-                    <button key={k.id} type="button" onClick={() => setFormKind(k.id)} title={k.hint} className={`px-3 py-1.5 rounded-lg border text-xs font-semibold ${formKind === k.id ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground"}`}>{k.label}</button>
+                    <button key={k.id} type="button" onClick={() => setFormKind(k.id)} aria-pressed={formKind === k.id} title={k.hint} className={`px-3 py-1.5 rounded-lg border text-xs font-semibold ${formKind === k.id ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground"}`}>{k.label}</button>
                   ))}
                 </div>
               </div>
@@ -557,6 +612,8 @@ export function BucketsList({ onBack }: { onBack?: () => void }) {
                         key={k}
                         type="button"
                         onClick={() => setFormIcon(k)}
+                        aria-label={`Goal icon: ${k}`}
+                        aria-pressed={formIcon === k}
                         className={`size-10 rounded-xl flex items-center justify-center border transition ${
                           formIcon === k
                             ? "border-primary bg-primary/10 text-primary scale-105"
@@ -578,6 +635,8 @@ export function BucketsList({ onBack }: { onBack?: () => void }) {
                       key={color}
                       type="button"
                       onClick={() => setFormColor(color)}
+                      aria-label={`Goal color ${color}`}
+                      aria-pressed={formColor === color}
                       className={`size-8 rounded-full border-2 transition ${
                         formColor === color ? "border-slate-800 scale-110" : "border-transparent"
                       }`}
@@ -587,13 +646,16 @@ export function BucketsList({ onBack }: { onBack?: () => void }) {
                 </div>
               </div>
 
+                </div>
+              </details>
+
               <button
                 type="button"
                 onClick={handleSaveBucket}
-                disabled={!formName.trim() || !formTarget || isSaving || isFormDuplicate || formDeadlineMetrics.isInvalid}
-                className="w-full rounded-xl bg-primary text-primary-foreground py-3 text-sm font-semibold hover:bg-primary/95 transition shadow-md shadow-primary/20 disabled:opacity-50"
+                disabled={!formName.trim() || !(Number(formTarget) > 0) || isSaving || isFormDuplicate || formDeadlineMetrics.isInvalid}
+                className="min-h-12 w-full rounded-2xl bg-[#5149aa] text-white py-3 text-sm font-bold transition hover:bg-[#413a91] disabled:opacity-50"
               >
-                {isSaving ? "Creating Bucket..." : "Create Goal Bucket"}
+                {isSaving ? "Creating goal…" : "Create goal"}
               </button>
             </div>
           </div>

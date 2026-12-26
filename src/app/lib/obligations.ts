@@ -4,13 +4,15 @@
  * "Today" card, the "Coming up next month" card, the notification bell and the
  * scheduled device notifications. If the user entered nothing, this is empty.
  */
+import { nextPremiumDue } from "./insuranceSummary";
 import type { ScreenId } from "../components/types";
 import type { Note } from "./notes";
 import { isBill } from "./notes";
 import { preEmiAmount } from "./loanEngine";
+import { nextChitDue, type Chit } from "./chit";
 
 export type ObligationSource =
-  | "note" | "bill" | "emi" | "subscription" | "card" | "insurance" | "household" | "society" | "loan";
+  | "note" | "bill" | "emi" | "subscription" | "card" | "insurance" | "household" | "society" | "loan" | "chit";
 
 export type Obligation = {
   id: string;            // stable across launches (used for notification ids)
@@ -30,7 +32,8 @@ type Input = {
   structuredLoans: Array<{ id: string; lenderName: string; emiAmount: number; nextEmiDueDate: string; closed?: boolean; loanType?: string; phase?: string; disbursedAmount?: number; interestRatePA?: number }>;
   subscriptions: Array<{ id: string; name: string; cost: number; renewal: string; status?: string; period?: string }>;
   creditCards: Array<{ id: string; bankName: string; cardName: string; last4Digits: string; dueDate?: number; cardType?: string; statementDue?: number; minDue?: number; statementDueFor?: string; statementPaidFor?: string }>;
-  insurance: Array<{ id: string; name: string; premiumAmount: number; dueDate: string }>;
+  insurance: Array<{ id: string; name: string; premiumAmount: number; dueDate: string; expiryDate?: string; premiumFrequency?: string; lastPaidFor?: string }>;
+  chits?: Chit[];
   householdReminders: Array<{ id: string; title: string; dueDate: string; done: boolean }>;
   societyNotices: Array<{ id: string; title: string; type: string; date: string; amount?: number; paid?: boolean }>;
   loans: Array<{ id: string; person: string; amount: number; repayBy: string; direction: string; settled?: boolean }>;
@@ -61,6 +64,11 @@ function nextYearly(from: Date, now: Date, graceDays: number): Date {
   return d;
 }
 
+/** Cards that run up a monthly bill. Older rows have no type and are credit cards. The Cards tab uses the same three. */
+export function isCreditCardType(cardType?: string): boolean {
+  return !cardType || cardType === "credit" || cardType === "corporate" || cardType === "rupay_upi" || cardType === "fuel";
+}
+
 /**
  * @param horizonDays how far ahead to look
  * @param overdueDays how far back an unpaid item still counts as overdue
@@ -68,9 +76,11 @@ function nextYearly(from: Date, now: Date, graceDays: number): Date {
 export function buildObligations(input: Input, horizonDays = 35, overdueDays = 10, now = new Date()): Obligation[] {
   const out: Obligation[] = [];
   const end = now.getTime() + horizonDays * DAY;
-  const push = (o: Omit<Obligation, "overdue">) => {
+  // Bills with real money behind them (card statements, premiums, chit instalments) stay listed as overdue
+  // for a month instead of the usual window, so a missed payment keeps being flagged until it is paid.
+  const push = (o: Omit<Obligation, "overdue">, lateDays = overdueDays) => {
     const t = o.dueAt.getTime();
-    if (t > end || t < now.getTime() - overdueDays * DAY) return;
+    if (t > end || t < now.getTime() - Math.max(overdueDays, lateDays) * DAY) return;
     out.push({ ...o, overdue: t < now.getTime() });
   };
 
@@ -111,20 +121,27 @@ export function buildObligations(input: Input, horizonDays = 35, overdueDays = 1
 
   // 4. Credit card payment day (only if the user set one)
   for (const c of input.creditCards) {
-    if (!c.dueDate || (c.cardType && c.cardType !== "credit" && c.cardType !== "corporate")) continue;
-    const base = new Date(now.getFullYear(), now.getMonth(), Math.min(c.dueDate, 28), 9, 0, 0);
-    const dueAt = nextMonthly(base, now, 2);
-    if (c.statementPaidFor === monthKey(dueAt)) continue;
+    if (!c.dueDate || !isCreditCardType(c.cardType)) continue;
+    const dueAt = cardDueDate(c.dueDate, now, c.statementPaidFor);
     // The statement amount belongs to one specific due month; an older one is ignored rather than quoted for this month.
     const fresh = c.statementDue && c.statementDue > 0 && c.statementDueFor === monthKey(dueAt);
-    push({ id: `card:${c.id}`, source: "card", title: `${c.bankName} card ••${c.last4Digits} bill`, amount: fresh ? c.statementDue : undefined, dueAt, screen: "cards", minDue: fresh ? c.minDue : undefined });
+    push({ id: `card:${c.id}`, source: "card", title: `${c.bankName} card ••${c.last4Digits} bill`, amount: fresh ? c.statementDue : undefined, dueAt, screen: "cards", minDue: fresh ? c.minDue : undefined }, CARD_GRACE_DAYS + 6);
   }
 
-  // 5. Insurance premiums (yearly)
+  // 5. Insurance premiums, at each policy's own frequency (lib/insuranceSummary.ts)
   for (const p of input.insurance) {
-    const d = validDate(p.dueDate);
-    if (!d) continue;
-    push({ id: `ins:${p.id}`, source: "insurance", title: `${p.name} premium`, amount: p.premiumAmount || undefined, dueAt: nextYearly(d, now, 3), screen: "insurance" });
+    const next = nextPremiumDue(p as any, now);
+    if (!next) continue;
+    const [y, m, d] = next.split("-").map(Number);
+    push({ id: `ins:${p.id}`, source: "insurance", title: `${p.name} premium`, amount: p.premiumAmount || undefined, dueAt: new Date(y, m - 1, d, 9, 0, 0), screen: "insurance" }, 31);
+  }
+
+  // 5b. Chit fund instalments
+  for (const c of input.chits ?? []) {
+    const next = nextChitDue({ ...c, entries: c.entries || [] });
+    if (!next) continue;
+    const [y, m, d] = next.dueDate.split("-").map(Number);
+    push({ id: `chit:${c.id}:${next.month}`, source: "chit", title: `${c.name} instalment (month ${next.month})`, amount: next.amount, dueAt: new Date(y, m - 1, d, 9, 0, 0), screen: "chits" }, 31);
   }
 
   // 6. Household reminders
@@ -157,8 +174,19 @@ export function buildObligations(input: Input, horizonDays = 35, overdueDays = 1
 const monthKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 
 /** "YYYY-MM" of the next time a card with this due day falls due — the key a statement amount is stamped with. */
-export function cardDueMonthKey(dueDay: number, now = new Date()): string {
-  return monthKey(nextMonthly(new Date(now.getFullYear(), now.getMonth(), Math.min(dueDay, 28), 9, 0, 0), now, 2));
+export function cardDueMonthKey(dueDay: number, now = new Date(), paidFor?: string): string {
+  return monthKey(cardDueDate(dueDay, now, paidFor));
+}
+
+/** An unpaid card bill stays the current one for this many days after its due date (it then shows as overdue). */
+export const CARD_GRACE_DAYS = 25;
+
+/** The card bill that matters now: this cycle's until it is marked paid (or 25 days late), then next month's. */
+export function cardDueDate(dueDay: number, now = new Date(), paidFor?: string): Date {
+  const base = new Date(now.getFullYear(), now.getMonth(), Math.min(dueDay, 28), 9, 0, 0);
+  const d = nextMonthly(base, now, CARD_GRACE_DAYS);
+  if (paidFor && monthKey(d) <= paidFor) return new Date(d.getFullYear(), d.getMonth() + 1, d.getDate(), 9, 0, 0);
+  return d;
 }
 
 export function daysUntil(d: Date, now = new Date()): number {

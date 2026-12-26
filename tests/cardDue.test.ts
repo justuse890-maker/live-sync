@@ -66,13 +66,17 @@ describe("card obligations carry the statement amount only for the month it belo
     expect(o?.minDue).toBeUndefined();
   });
 
-  it("rolls the key forward once this month's due date has passed", () => {
-    expect(cardDueMonthKey(5, now)).toBe("2026-11");
+  it("keeps a passed, unpaid bill as the current one, and rolls forward once it is marked paid", () => {
+    // An unpaid bill stays current for 25 days after its due date, so it keeps being flagged as overdue.
+    expect(cardDueMonthKey(5, now)).toBe("2026-10");
+    expect(cardDueMonthKey(5, now, "2026-10")).toBe("2026-11");
   });
 
-  it("drops the card from obligations once this month's bill is marked paid", () => {
+  it("moves the card on to next month's bill once this month's is marked paid, without the old amount", () => {
     const key = cardDueMonthKey(20, now);
-    const list = buildObligations({ ...empty, creditCards: [{ ...card, statementDue: 18_400, statementDueFor: key, statementPaidFor: key }] }, 35, 10, now);
-    expect(list.find((x) => x.id === "card:c1")).toBeUndefined();
+    const list = buildObligations({ ...empty, creditCards: [{ ...card, statementDue: 18_400, statementDueFor: key, statementPaidFor: key }] }, 45, 10, now);
+    const bill = list.find((x) => x.id === "card:c1");
+    expect(bill && bill.dueAt.getMonth()).toBe(new Date(Number(key.slice(0, 4)), Number(key.slice(5)) , 1).getMonth());
+    expect(bill?.amount).toBeUndefined();
   });
 });

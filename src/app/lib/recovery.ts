@@ -87,6 +87,11 @@ export const ALL_RECOVERY_COLLECTIONS = [
   "cashPockets",
   "family",
   "accounts",
+  "splitGroups",
+  "splitEntries",
+  "familyShares",
+  "familyViews",
+  "categoryRules",
 ] as const;
 
 /**
@@ -237,7 +242,7 @@ export async function executeRestore(
   // 1. Restore transactions
   if (report.recoveredTx.length > 0) {
     const existing = (await loadFromCache<Tx>("transactions")) ?? [];
-    const merged = dedupeList([...report.recoveredTx, ...existing], txKey).sort((a, b) =>
+    const merged = dedupeList([...existing, ...report.recoveredTx], txKey).sort((a, b) =>
       a.date < b.date ? 1 : -1,
     );
     await saveToCache("transactions", merged);
@@ -248,7 +253,7 @@ export async function executeRestore(
   for (const [col, items] of Object.entries(report.recoveredCollections)) {
     if (items.length > 0) {
       const existing = (await loadFromCache<any>(col)) ?? [];
-      const merged = dedupeList([...items, ...existing], (item) => item.id || JSON.stringify(item));
+      const merged = dedupeList([...existing, ...items], (item) => item.id || JSON.stringify(item));
       await saveToCache(col, merged);
       restoredCollections++;
     }

@@ -17,6 +17,7 @@ export type ReceiptLineItem = {
   name: string;
   qty?: number;
   price?: number;
+  unit?: string;
 };
 
 export type CapturedTx = {
@@ -45,7 +46,7 @@ export type CapturedTx = {
 // avoids an LLM round-trip for the obvious 80%.
 const CATEGORY_RULES: { rx: RegExp; cat: string }[] = [
   { rx: /swiggy|zomato|dunzo|eatsure|restaurant|cafe|coffee|starbucks|mcdonald|kfc|dominos|pizza|lunch|dinner|breakfast|chai|tea|bakery|dosa|bistro|kitchen|dhaba/i, cat: "Food" },
-  { rx: /uber|ola|rapido|metro|bus|train|petrol|fuel|cab|taxi|toll|parking|fastag/i, cat: "Travel" },
+  { rx: /uber|ola|rapido|rickshaw|\bauto\b(?![\s-]*(?:pay|debit|renew))|metro|bus|train|petrol|fuel|cab|taxi|toll|parking|fastag/i, cat: "Travel" },
   { rx: /bigbasket|blinkit|zepto|grofers|grocery|dmart|reliance\s*fresh|supermarket|kirana|spencer|more\s*retail/i, cat: "Grocery" },
   { rx: /amazon|flipkart|myntra|ajio|shopping|nykaa|zara|h&m|decathlon|croma|reliance\s*digital/i, cat: "Shopping" },
   { rx: /netflix|spotify|prime|hotstar|jio\s*cinema|subscription|youtube|apple\s*services/i, cat: "Subscriptions" },
@@ -57,9 +58,9 @@ const CATEGORY_RULES: { rx: RegExp; cat: string }[] = [
 const MONTHS = ["jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec"];
 
 /** Split a single voice utterance into multiple expense fragments. */
-function splitFragments(text: string): string[] {
+export function splitFragments(text: string): string[] {
   return text
-    .split(/(?:,|;|\bthen\b|\band then\b|\balso\b|\band\b)/i)
+    .split(/(?:,|;|\bthen\b|\band then\b|\balso\b|\band\b|\baur\b)/i)
     .map((s) => s.trim())
     .filter((s) => /\d/.test(s)); // must contain a number
 }

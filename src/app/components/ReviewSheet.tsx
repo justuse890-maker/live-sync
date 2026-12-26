@@ -1,3 +1,4 @@
+import { unlinkedRefunds } from "../lib/countRules";
 import { useMemo, useState } from "react";
 import { Check, ClipboardCheck, Pencil } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
@@ -12,9 +13,14 @@ const writeDismissed = (v: string[]) => { try { localStorage.setItem(KEY, JSON.s
 
 /** Shared by the Home card and the sheet so both show the same count. */
 export function useReviewItems() {
-  const { transactions } = useStore();
+  const { transactions, allTransactions } = useStore();
   const [dismissed, setDismissed] = useState<string[]>(readDismissed);
-  const items = useMemo(() => needsReview(transactions as Tx[], { dismissed: new Set(dismissed) }), [transactions, dismissed]);
+  const items = useMemo(() => {
+    const gone = new Set(dismissed);
+    // Refunds aren't in the totals list, so ones that couldn't be matched to a purchase are added here to be linked.
+    const refunds = unlinkedRefunds(allTransactions as Tx[]).filter((t) => !gone.has(t.id)).map((tx) => ({ tx, reasons: ["refund_unlinked" as const] }));
+    return [...refunds, ...needsReview(transactions as Tx[], { dismissed: gone })];
+  }, [transactions, allTransactions, dismissed]);
   const dismiss = (id: string) => { const next = [...dismissed, id]; setDismissed(next); writeDismissed(next); };
   return { items, dismiss };
 }

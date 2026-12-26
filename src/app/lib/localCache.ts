@@ -24,6 +24,8 @@ import {
   installLifecycleFlush,
   getNativeMirrorData,
   saveDurableSnapshot,
+  clearLegacyCopies,
+  EMPTIED_KEY,
 } from "./durableStore";
 
 const DB_NAME = "livesync-cache";
@@ -202,7 +204,7 @@ function rawOpen(): Promise<IDBDatabase> {
  * - If IndexedDB is empty but native storage contains records, the native
  *   records are auto-restored into IndexedDB instead of being overwritten!
  */
-export async function saveToCache<T>(collection: string, items: T[], options?: { force?: boolean }): Promise<void> {
+export async function saveToCache<T>(collection: string, items: T[], options?: { force?: boolean; confirmWrite?: boolean }): Promise<void> {
   // Absolute Safety Guard against empty wipes
   if (Array.isArray(items) && items.length === 0 && !options?.force) {
     // 1. Check IndexedDB
@@ -228,7 +230,12 @@ export async function saveToCache<T>(collection: string, items: T[], options?: {
     }
   }
 
-  mirrorWrite(collection, items, !!options?.force); // native copy that survives app updates
+  if (!options?.confirmWrite) mirrorWrite(collection, items, !!options?.force);
+  if (!collection.startsWith("__")) {
+    // Remember a deliberate empty so the next launch does not refill it from an old copy; forget it once records return.
+    if (options?.force && Array.isArray(items) && items.length === 0) { void setEmptied(collection, true); void clearLegacyCopies(collection); }
+    else if (Array.isArray(items) && items.length > 0) void setEmptied(collection, false);
+  }
   try {
     const db = await openDB();
     const tx = db.transaction(STORE_NAME, "readwrite");
@@ -237,9 +244,28 @@ export async function saveToCache<T>(collection: string, items: T[], options?: {
     await new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error("Cache write aborted"));
     });
+    if (options?.confirmWrite) mirrorWrite(collection, items, !!options?.force);
   } catch (e) {
+    if (options?.confirmWrite) throw e;
     console.warn(`Cache write failed for ${collection}:`, e);
+  }
+}
+
+let emptiedCache: Set<string> | null = null;
+async function setEmptied(collection: string, on: boolean): Promise<void> {
+  try {
+    const db = await openDB();
+    if (!emptiedCache) {
+      const raw = await rawGet(db, EMPTIED_KEY);
+      emptiedCache = new Set(Array.isArray(raw) ? raw.map(String) : []);
+    }
+    if (emptiedCache.has(collection) === on) return;
+    if (on) emptiedCache.add(collection); else emptiedCache.delete(collection);
+    await rawPut(db, EMPTIED_KEY, [...emptiedCache]);
+  } catch (e) {
+    console.warn("[localCache] could not update emptied list:", e);
   }
 }
 
@@ -247,7 +273,7 @@ export async function saveToCache<T>(collection: string, items: T[], options?: {
  * Load cached items for a collection from IndexedDB.
  * Returns null if no cache exists (first launch).
  */
-export async function loadFromCache<T>(collection: string): Promise<T[] | null> {
+export async function loadFromCache<T>(collection: string, options?: { confirmWrite?: boolean }): Promise<T[] | null> {
   try {
     const db = await openDB();
     const tx = db.transaction(STORE_NAME, "readonly");
@@ -258,6 +284,7 @@ export async function loadFromCache<T>(collection: string): Promise<T[] | null> 
       request.onerror = () => reject(request.error);
     });
   } catch (e) {
+    if (options?.confirmWrite) throw e;
     console.warn(`Cache read failed for ${collection}:`, e);
     return null;
   }
@@ -369,7 +396,7 @@ export async function loadCachedUserId(): Promise<string | null> {
  * Export all cached data as a single JSON object.
  * Used by backup and recovery features.
  */
-export async function exportAllCacheData(): Promise<Record<string, any[]>> {
+export async function exportAllCacheData(options?: { strict?: boolean }): Promise<Record<string, any[]>> {
   try {
     const db = await openDB();
     const tx = db.transaction(STORE_NAME, "readonly");
@@ -394,6 +421,7 @@ export async function exportAllCacheData(): Promise<Record<string, any[]>> {
     }
     return result;
   } catch (e) {
+    if (options?.strict) throw e;
     console.warn("Export cache failed:", e);
     return {};
   }
@@ -402,7 +430,7 @@ export async function exportAllCacheData(): Promise<Record<string, any[]>> {
 /**
  * Import data into the local cache (from a backup restore or universal recovery).
  */
-export async function importToCacheData(data: Record<string, any[]>): Promise<void> {
+export async function importToCacheData(data: Record<string, any[]>, options?: { strict?: boolean }): Promise<void> {
   try {
     const db = await openDB();
     const tx = db.transaction(STORE_NAME, "readwrite");
@@ -410,14 +438,18 @@ export async function importToCacheData(data: Record<string, any[]>): Promise<vo
     for (const [key, items] of Object.entries(data)) {
       if (Array.isArray(items) && items.length > 0) {
         store.put(items, key);
-        mirrorWrite(key, items);
       }
     }
     await new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error("Restore interrupted"));
     });
+    for (const [key, items] of Object.entries(data)) {
+      if (Array.isArray(items) && items.length) mirrorWrite(key, items);
+    }
   } catch (e) {
+    if (options?.strict) throw e;
     console.warn("Import to cache failed:", e);
   }
 }

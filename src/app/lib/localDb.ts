@@ -47,10 +47,10 @@ export async function localList<T>(col: string): Promise<T[]> {
   return ((await loadFromCache<T>(key)) ?? []) as T[];
 }
 
-export async function localUpsert<T extends { id?: string }>(col: string, item: Partial<T>): Promise<T> {
+export async function localUpsert<T extends { id?: string }>(col: string, item: Partial<T>, options?: { confirmWrite?: boolean }): Promise<T> {
   const key = localKey(col);
   return withLock(key, async () => {
-    const items = ((await loadFromCache<any>(key)) ?? []) as any[];
+    const items = ((await loadFromCache<any>(key, options)) ?? []) as any[];
     const now = new Date().toISOString();
     const id = (item as any).id || newId();
     const idx = items.findIndex((x) => x && x.id === id);
@@ -62,7 +62,7 @@ export async function localUpsert<T extends { id?: string }>(col: string, item: 
       saved = { createdAt: now, ...item, id, updatedAt: now };
       items.unshift(saved);
     }
-    await saveToCache(key, items);
+    await saveToCache(key, items, options);
     return saved as T;
   });
 }
@@ -71,7 +71,10 @@ export async function localRemove(col: string, id: string): Promise<void> {
   const key = localKey(col);
   await withLock(key, async () => {
     const items = ((await loadFromCache<any>(key)) ?? []) as any[];
-    await saveToCache(key, items.filter((x) => x && x.id !== id));
+    const left = items.filter((x) => x && x.id !== id);
+    // Removing the last record leaves an empty list. The cache refuses empty writes to guard against
+    // accidental wipes, so without `force` the record the person just deleted would come back.
+    await saveToCache(key, left, left.length === 0 && items.length > 0 ? { force: true } : undefined);
   });
 }
 
@@ -106,7 +109,12 @@ export const ALL_COLLECTIONS = [
   "structuredLoans", "creditCards", "householdStaff", "societyNotices", "reminders",
   "settings", "accounts", "family", "cashLedger", "cashPockets", "documents",
   "notes", "inbox", "chits",
+  "splitGroups", "splitEntries",
+  "familyShares", "familyViews", "categoryRules",
 ] as const;
+
+/** Collections that only ever existed on the device: older app versions never stored a server copy of these. */
+export const DEVICE_ONLY_COLLECTIONS: readonly string[] = ["notes", "inbox", "splitGroups", "splitEntries", "familyShares", "familyViews", "categoryRules"];
 
 /**
  * Erase every piece of user data on this device (all collections, stored

@@ -57,7 +57,7 @@ export function NotesScreen({ onBack }: { onBack: () => void }) {
     if (!sig || handledRef.current === sig) return;
     if (n) {
       handledRef.current = sig;
-      openNew(n === "bill" ? "bill" : n === "reminder" ? "reminder" : "note");
+      openNew(n === "bill" ? "bill" : n === "reminder" ? "reminder" : "note", n === "bill" ? { title: params.get("title") || "", amount: Number(params.get("amount")) || 0, category: params.get("category") || "Other" } : undefined);
     } else if (id) {
       const found = notes.find((x) => x.id === id);
       if (found) { handledRef.current = sig; setEditing(found); }
@@ -65,14 +65,15 @@ export function NotesScreen({ onBack }: { onBack: () => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params, notes.length]);
 
-  function openNew(kind: "note" | "checklist" | "bill" | "reminder") {
+  function openNew(kind: "note" | "checklist" | "bill" | "reminder", preset?: { title: string; amount: number; category: string }) {
     tap();
     const tomorrow9 = new Date();
     tomorrow9.setDate(tomorrow9.getDate() + 1);
     tomorrow9.setHours(9, 0, 0, 0);
     setEditing(emptyNote({
       checklist: kind === "checklist" ? [{ id: crypto.randomUUID(), text: "", done: false }] : undefined,
-      amount: kind === "bill" ? 0 : undefined,
+      ...preset,
+      amount: kind === "bill" ? preset?.amount ?? 0 : undefined,
       color: kind === "bill" ? "fog" : "default",
       reminder: kind === "bill" || kind === "reminder" ? { at: tomorrow9.toISOString(), repeat: kind === "bill" ? "monthly" : "none" } : undefined,
     }));
